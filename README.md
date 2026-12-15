@@ -126,6 +126,7 @@ The component will automatically:
 - Re-send the last temperature every `follow_me_interval` (default 30s) while the unit is on, even if the sensor is quiet, so the unit never falls back to its own sensor
 - Send a Follow-Me INIT right after any mode change (from Home Assistant or from a remote/wall controller)
 - Retry an unanswered Follow-Me frame up to twice
+- Stop sending when the sensor becomes unavailable (NaN), or when the reading is older than `follow_me_max_age` (disabled by default), so the unit falls back to its own sensor
 - No lambda or automation needed!
 
 To check that the unit is really using the value, set `current_temperature_from_unit: true`. The climate entity then shows the unit's own room reading, which echoes the Follow-Me value (rounded to whole degrees) while Follow-Me is active.
@@ -186,6 +187,7 @@ climate:
     follow_me_sensor: room_temp_sensor  # Optional. Automatically sends room temperature to AC for better temperature control
                                         # Sent on every sensor update and re-sent every follow_me_interval
     follow_me_interval: 30s     # Optional. Re-send period for the last Follow-Me value while on. 0s disables. Defaults to 30s
+    follow_me_max_age: 0s       # Optional. Stop sending a reading not refreshed for this long. 0s disables. Defaults to 0s
     current_temperature_from_unit: false  # Optional. Show the unit's own T1 as current temperature instead of follow_me_sensor
     outdoor_temperature:        # Optional. Outdoor temperature sensor
       name: Outside Temp

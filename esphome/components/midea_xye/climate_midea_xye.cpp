@@ -42,7 +42,7 @@ void ClimateMideaXYE::control(const ClimateCall &call) {
     this->mode = call.get_mode().value();
     // Reset Follow-Me initialization flag when mode changes to ensure
     // proper initialization sequence is sent on next Follow-Me update
-    followMeInit = false;
+    this->reset_follow_me_init_();
   }
   if (call.get_target_temperature().has_value())
     this->target_temperature = call.get_target_temperature().value();
@@ -61,6 +61,11 @@ void ClimateMideaXYE::request_set_() {
   // pending SET is built from it.
   post_set_grace_ = POST_SET_GRACE_CYCLES;
   set_pending_ = true;
+}
+
+void ClimateMideaXYE::reset_follow_me_init_() {
+  followMeInit = false;
+  mode_epoch_++;
 }
 
 void ClimateMideaXYE::setup() {
@@ -92,7 +97,7 @@ void ClimateMideaXYE::setPowerState(bool state) {
     this->mode = this->last_on_mode_;
   else
     this->mode = ClimateMode::CLIMATE_MODE_OFF;
-  followMeInit = false;
+  this->reset_follow_me_init_();
   this->request_set_();
 }
 
@@ -167,7 +172,10 @@ void ClimateMideaXYE::sendRecv(uint8_t cmdSent) {
           break;
         case CLIENT_COMMAND_FOLLOWME:
           if (follow_me_in_flight_) {
-            followMeInit = true;
+            // Ignore an acknowledgement for a frame built before a later mode change:
+            // that change still needs its own INIT.
+            if (follow_me_frame_epoch_ == mode_epoch_)
+              followMeInit = true;
             follow_me_retries_ = 0;
           }
           controlState = ControlState::SEND_QUERY;
@@ -291,6 +299,15 @@ void ClimateMideaXYE::update() {
 
   const bool unit_on = this->mode != ClimateMode::CLIMATE_MODE_OFF;
 
+  // Expire a reading that has not been refreshed for follow_me_max_age, so the unit
+  // can fall back to its own sensor instead of being fed a stale value.
+  if (follow_me_valid_ && follow_me_max_age_ > 0 && millis() - last_follow_me_received_ >= follow_me_max_age_) {
+    ESP_LOGW(Constants::TAG, "Follow-Me reading older than %ums; no longer sending it",
+             (unsigned) follow_me_max_age_);
+    follow_me_valid_ = false;
+    follow_me_pending_ = false;
+  }
+
   // Keep Follow-Me alive: repeat the last temperature if nothing was sent for
   // follow_me_interval, whether or not the source sensor published.
   if (follow_me_interval_ > 0 && follow_me_valid_ && unit_on && !follow_me_pending_ &&
@@ -299,6 +316,8 @@ void ClimateMideaXYE::update() {
   }
 
   // Pending requests go ahead of the poll cycle: SET, static pressure, then Follow-Me.
+  const bool after_follow_me = last_cmd_was_follow_me_;
+  last_cmd_was_follow_me_ = false;
   if (set_pending_) {
     set_pending_ = false;
     setTransmitParams();
@@ -317,13 +336,17 @@ void ClimateMideaXYE::update() {
       return;
     }
   }
-  if (follow_me_pending_) {
+  // Never send two Follow-Me frames back to back: a poll always runs in between,
+  // so retries or a short follow_me_interval cannot starve state updates.
+  if (follow_me_pending_ && !after_follow_me) {
     follow_me_pending_ = false;
     // Wired controller does not send Follow-Me when off. Leave followMeInit
     // untouched so the first frame after power-on is still an INIT.
     if (unit_on) {
       build_follow_me_frame_();
+      follow_me_frame_epoch_ = mode_epoch_;
       follow_me_in_flight_ = true;
+      last_cmd_was_follow_me_ = true;
       last_follow_me_sent_ = millis();
       sendRecv(CLIENT_COMMAND_FOLLOWME);
       ESP_LOGI(Constants::TAG, "Sent Follow-Me data (%u)", lastFollowMeTemperature);
@@ -394,7 +417,7 @@ void ClimateMideaXYE::ParseResponse() {
         if (mode != this->mode && mode != ClimateMode::CLIMATE_MODE_OFF) {
           // Mode changed outside Home Assistant (remote, wall controller): restart
           // Follow-Me with an INIT frame, as after a mode change we requested.
-          followMeInit = false;
+          this->reset_follow_me_init_();
           if (follow_me_valid_)
             follow_me_pending_ = true;
         }
@@ -642,6 +665,7 @@ void ClimateMideaXYE::do_follow_me(float temperature, bool beeper) {
   // SET or query built in the meantime cannot overwrite it.
   lastFollowMeTemperature = static_cast<uint8_t>(lroundf(temperature));
   follow_me_valid_ = true;
+  last_follow_me_received_ = millis();
   follow_me_pending_ = true;
   follow_me_retries_ = 0;
 #endif
@@ -701,12 +725,22 @@ void ClimateMideaXYE::do_display_toggle() {
 }
 
 void ClimateMideaXYE::on_follow_me_sensor_update_(float state) {
+  // Update current_temperature with the sensor value (or fall back to the unit's
+  // own reading if the sensor became unavailable).
+  bool need_publish = false;
   if (std::isnan(state)) {
+    // Source unavailable: stop re-sending the last reading so the unit can fall
+    // back to its own sensor rather than being held on a stale value.
+    if (follow_me_valid_)
+      ESP_LOGW(Constants::TAG, "Follow-Me sensor unavailable; no longer sending Follow-Me");
+    follow_me_valid_ = false;
+    follow_me_pending_ = false;
+    this->update_current_temperature_from_sensors_(need_publish);
+    if (need_publish)
+      this->publish_state();
     return;
   }
-  
-  // Update current_temperature with the sensor value
-  bool need_publish = false;
+
   this->update_current_temperature_from_sensors_(need_publish);
   if (need_publish) {
     this->publish_state();

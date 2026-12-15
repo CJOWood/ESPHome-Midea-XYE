@@ -44,6 +44,7 @@ climate:
     use_fahrenheit: false
     follow_me_sensor: test_sensor  # Automatically updates follow_me from this sensor
     follow_me_interval: 60s
+    follow_me_max_age: 15min
     current_temperature_from_unit: true
     internal_current_temperature:
       name: "Internal Current Temperature"

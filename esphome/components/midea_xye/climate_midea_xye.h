@@ -105,6 +105,11 @@ constexpr uint32_t FOLLOW_ME_DEFAULT_INTERVAL_MS = 30000;
 /// How many times an unanswered Follow-Me frame is re-sent before waiting for the next update.
 constexpr uint8_t FOLLOW_ME_MAX_RETRIES = 2;
 
+/// Default maximum age (ms) of a Follow-Me reading before it stops being re-sent. 0 disables
+/// the expiry; a NaN from the source sensor (e.g. Home Assistant entity unavailable) always
+/// invalidates the reading.
+constexpr uint32_t FOLLOW_ME_DEFAULT_MAX_AGE_MS = 0;
+
 constexpr uint8_t OP_FLAG_WATER_PUMP = static_cast<uint8_t>(xye::OperationFlags::WATER_PUMP);
 constexpr uint8_t OP_FLAG_WATER_LOCK = static_cast<uint8_t>(xye::OperationFlags::WATER_LOCK);
 
@@ -183,6 +188,9 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   void set_target_temperature_from_c0(bool yesno) { this->target_temperature_from_c0_ = yesno; }
   /// Period for re-sending the last Follow-Me temperature while the unit is on (0 disables).
   void set_follow_me_interval(uint32_t ms) { this->follow_me_interval_ = ms; }
+  /// Stop re-sending a Follow-Me reading older than this so the unit can fall back to its own
+  /// sensor (0 disables). Age counts from the last value received from the sensor or action.
+  void set_follow_me_max_age(uint32_t ms) { this->follow_me_max_age_ = ms; }
   /// Opt-in: report the unit's own room temperature (T1) as current_temperature even when a
   /// follow_me_sensor is configured. With Follow-Me active the unit reports the value it was
   /// sent, so this shows whether the unit is actually using it.
@@ -267,6 +275,16 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   uint8_t follow_me_retries_{0};
   uint32_t follow_me_interval_{FOLLOW_ME_DEFAULT_INTERVAL_MS};
   uint32_t last_follow_me_sent_{0};
+  uint32_t follow_me_max_age_{FOLLOW_ME_DEFAULT_MAX_AGE_MS};
+  uint32_t last_follow_me_received_{0};
+  // Bumped on every mode change. A Follow-Me acknowledgement only marks INIT as done if no
+  // mode change happened since its frame was built, so a mode change made while a C6 reply
+  // is pending still gets a fresh INIT.
+  uint8_t mode_epoch_{0};
+  uint8_t follow_me_frame_epoch_{0};
+  // True when the last frame sent was a Follow-Me frame. A poll always runs between two
+  // Follow-Me frames, so a short follow_me_interval can never starve the poll cycle.
+  bool last_cmd_was_follow_me_{false};
   // Number of upcoming QUERY responses whose reported mode should be
   // ignored after we issue a SET. Prevents a transient mode flap
   // (e.g. cool -> off -> cool) while the unit acknowledges the new mode.
@@ -326,6 +344,7 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   void update_current_temperature_from_sensors_(bool &need_publish);
   void on_follow_me_sensor_update_(float state);
   void request_set_();
+  void reset_follow_me_init_();
   void build_follow_me_frame_();
   void build_static_pressure_frame_();
 };

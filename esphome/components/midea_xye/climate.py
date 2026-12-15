@@ -65,7 +65,22 @@ CONF_HUMIDITY_SETPOINT = "humidity_setpoint"
 CONF_STATIC_PRESSURE = "static_pressure"
 CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
 CONF_FOLLOW_ME_INTERVAL = "follow_me_interval"
+CONF_FOLLOW_ME_MAX_AGE = "follow_me_max_age"
 CONF_CURRENT_TEMPERATURE_FROM_UNIT = "current_temperature_from_unit"
+
+# Shortest allowed follow_me_interval (other than 0s = disabled), so the periodic resend
+# stays well clear of the poll period.
+FOLLOW_ME_MIN_INTERVAL_MS = 5000
+
+
+def follow_me_interval(value):
+    value = cv.positive_time_period_milliseconds(value)
+    if 0 < value.total_milliseconds < FOLLOW_ME_MIN_INTERVAL_MS:
+        raise cv.Invalid(
+            f"follow_me_interval must be 0s (disabled) or at least {FOLLOW_ME_MIN_INTERVAL_MS // 1000}s"
+        )
+    return value
+
 CONF_INTERNAL_CURRENT_TEMPERATURE = "internal_current_temperature"
 CONF_DEFROST = "defrost"
 CONF_COMPRESSOR_ACTIVE = "compressor_active"
@@ -289,7 +304,11 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
             # Re-send the last Follow-Me temperature this often while the unit is on,
             # even if the source sensor does not publish. 0s disables.
-            cv.Optional(CONF_FOLLOW_ME_INTERVAL, default="30s"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_FOLLOW_ME_INTERVAL, default="30s"): follow_me_interval,
+            # Stop sending a Follow-Me reading that has not been refreshed for this long, so the
+            # unit falls back to its own sensor. 0s (default) disables; a NaN from the sensor
+            # (e.g. Home Assistant entity unavailable) always stops it.
+            cv.Optional(CONF_FOLLOW_ME_MAX_AGE, default="0s"): cv.positive_time_period_milliseconds,
             # Report the unit's own room temperature (T1) as current_temperature even when
             # follow_me_sensor is set. With Follow-Me active, T1 echoes the value sent.
             cv.Optional(CONF_CURRENT_TEMPERATURE_FROM_UNIT, default=False): cv.boolean,
@@ -435,6 +454,7 @@ async def to_code(config):
     cg.add(var.set_sync_fan_mode_from_device(config[CONF_SYNC_FAN_MODE_FROM_DEVICE]))
     cg.add(var.set_target_temperature_from_c0(config[CONF_TARGET_TEMPERATURE_FROM_C0]))
     cg.add(var.set_follow_me_interval(config[CONF_FOLLOW_ME_INTERVAL].total_milliseconds))
+    cg.add(var.set_follow_me_max_age(config[CONF_FOLLOW_ME_MAX_AGE].total_milliseconds))
     cg.add(var.set_current_temperature_from_unit(config[CONF_CURRENT_TEMPERATURE_FROM_UNIT]))
     if CONF_TRANSMITTER_ID in config:
         cg.add_define("USE_REMOTE_TRANSMITTER")
