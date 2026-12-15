@@ -306,6 +306,9 @@ void ClimateMideaXYE::update() {
              (unsigned) follow_me_max_age_);
     follow_me_valid_ = false;
     follow_me_pending_ = false;
+    // The unit may drop Follow-Me while nothing is sent, so restart with INIT
+    // once a valid reading comes back.
+    this->reset_follow_me_init_();
   }
 
   // Keep Follow-Me alive: repeat the last temperature if nothing was sent for
@@ -735,6 +738,9 @@ void ClimateMideaXYE::on_follow_me_sensor_update_(float state) {
       ESP_LOGW(Constants::TAG, "Follow-Me sensor unavailable; no longer sending Follow-Me");
     follow_me_valid_ = false;
     follow_me_pending_ = false;
+    // The unit may drop Follow-Me while nothing is sent, so restart with INIT
+    // once a valid reading comes back.
+    this->reset_follow_me_init_();
     this->update_current_temperature_from_sensors_(need_publish);
     if (need_publish)
       this->publish_state();
