@@ -9,6 +9,7 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
+#include "esphome/core/hal.h"
 #ifdef USE_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
@@ -96,6 +97,14 @@ constexpr float VISUAL_CURRENT_TEMPERATURE_STEP = 0.01f;
 /// restarted when the SET is transmitted.
 constexpr uint8_t POST_SET_GRACE_CYCLES = 2;
 
+/// Default period (ms) for re-sending the last Follow-Me temperature while the unit is on.
+/// Midea units drop Follow-Me and fall back to their own sensor when updates stop arriving,
+/// so the last value is repeated even if the source sensor does not publish. 0 disables.
+constexpr uint32_t FOLLOW_ME_DEFAULT_INTERVAL_MS = 30000;
+
+/// How many times an unanswered Follow-Me frame is re-sent before waiting for the next update.
+constexpr uint8_t FOLLOW_ME_MAX_RETRIES = 2;
+
 constexpr uint8_t OP_FLAG_WATER_PUMP = static_cast<uint8_t>(xye::OperationFlags::WATER_PUMP);
 constexpr uint8_t OP_FLAG_WATER_LOCK = static_cast<uint8_t>(xye::OperationFlags::WATER_LOCK);
 
@@ -172,6 +181,12 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   /// C4 (QUERY_EXTENDED). For units that never answer C4 and would otherwise report a null
   /// target temperature. The C4 handler skips its target read while this is enabled.
   void set_target_temperature_from_c0(bool yesno) { this->target_temperature_from_c0_ = yesno; }
+  /// Period for re-sending the last Follow-Me temperature while the unit is on (0 disables).
+  void set_follow_me_interval(uint32_t ms) { this->follow_me_interval_ = ms; }
+  /// Opt-in: report the unit's own room temperature (T1) as current_temperature even when a
+  /// follow_me_sensor is configured. With Follow-Me active the unit reports the value it was
+  /// sent, so this shows whether the unit is actually using it.
+  void set_current_temperature_from_unit(bool yesno) { this->current_temperature_from_unit_ = yesno; }
   void set_static_pressure_number(StaticPressureNumber *number) {
     this->static_pressure_number_ = number;
     number->set_parent(this);
@@ -220,7 +235,6 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
  private:
   ControlState controlState;
   uint8_t ForceReadNextCycle;
-  ControlState queuedCommand;
   uint32_t response_timeout;
   // Destination unit ID for every transmitted frame (the unit's centralised-control
   // / rotary-dial address). Defaults to 0x00 to preserve legacy single-unit behaviour.
@@ -238,6 +252,21 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   // When true, Follow-Me updates send a regular UPDATE subcommand (0x02).
   bool followMeInit;
   uint8_t lastFollowMeTemperature;
+  // Pending requests, served by update() ahead of the poll cycle: SET first, then a
+  // static-pressure or Follow-Me (C6) frame. Each frame is built when it is sent, so a
+  // SET or query built in between cannot overwrite it, and a SET and a Follow-Me request
+  // never cancel each other.
+  bool set_pending_{false};
+  bool follow_me_pending_{false};
+  bool static_pressure_pending_{false};
+  uint8_t static_pressure_value_{0};
+  // True once a Follow-Me temperature has been received (sensor or action).
+  bool follow_me_valid_{false};
+  // True while the C6 frame in flight carries Follow-Me data (not static pressure).
+  bool follow_me_in_flight_{false};
+  uint8_t follow_me_retries_{0};
+  uint32_t follow_me_interval_{FOLLOW_ME_DEFAULT_INTERVAL_MS};
+  uint32_t last_follow_me_sent_{0};
   // Number of upcoming QUERY responses whose reported mode should be
   // ignored after we issue a SET. Prevents a transient mode flap
   // (e.g. cool -> off -> cool) while the unit acknowledges the new mode.
@@ -265,6 +294,8 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   // Opt-in (target_temperature_from_c0 YAML option): when true, the setpoint is read from the
   // C0 (QUERY) response instead of C4 (QUERY_EXTENDED), for units that never answer C4.
   bool target_temperature_from_c0_{false};
+  // Opt-in (current_temperature_from_unit YAML option): report T1 instead of follow_me_sensor.
+  bool current_temperature_from_unit_{false};
   Sensor *outdoor_sensor_{nullptr};
   Sensor *fan_speed_sensor_{nullptr};
   Sensor *temperature_2a_sensor_{nullptr};
@@ -294,6 +325,9 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   uint32_t CalculateGetTime(uint8_t time);
   void update_current_temperature_from_sensors_(bool &need_publish);
   void on_follow_me_sensor_update_(float state);
+  void request_set_();
+  void build_follow_me_frame_();
+  void build_static_pressure_frame_();
 };
 
 }  // namespace xye

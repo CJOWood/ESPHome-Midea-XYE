@@ -122,9 +122,13 @@ climate:
 ```
 
 The component will automatically:
-- Send temperature updates when the sensor value changes
-- Send periodic updates every 30 seconds to keep the AC informed
+- Send a temperature update each time the sensor publishes
+- Re-send the last temperature every `follow_me_interval` (default 30s) while the unit is on, even if the sensor is quiet, so the unit never falls back to its own sensor
+- Send a Follow-Me INIT right after any mode change (from Home Assistant or from a remote/wall controller)
+- Retry an unanswered Follow-Me frame up to twice
 - No lambda or automation needed!
+
+To check that the unit is really using the value, set `current_temperature_from_unit: true`. The climate entity then shows the unit's own room reading, which echoes the Follow-Me value (rounded to whole degrees) while Follow-Me is active.
 
 
 ### Advanced Configuration
@@ -180,7 +184,9 @@ climate:
     supported_swing_modes:      # Optional
       - VERTICAL
     follow_me_sensor: room_temp_sensor  # Optional. Automatically sends room temperature to AC for better temperature control
-                                        # The sensor is updated on state change and every 30 seconds
+                                        # Sent on every sensor update and re-sent every follow_me_interval
+    follow_me_interval: 30s     # Optional. Re-send period for the last Follow-Me value while on. 0s disables. Defaults to 30s
+    current_temperature_from_unit: false  # Optional. Show the unit's own T1 as current temperature instead of follow_me_sensor
     outdoor_temperature:        # Optional. Outdoor temperature sensor
       name: Outside Temp
     temperature_2a:             # Optional. T2 indoor coil temperature

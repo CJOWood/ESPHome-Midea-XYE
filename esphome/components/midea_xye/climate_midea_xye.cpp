@@ -52,23 +52,21 @@ void ClimateMideaXYE::control(const ClimateCall &call) {
     this->swing_mode = call.get_swing_mode().value();
   if (call.get_preset().has_value())
     this->preset = call.get_preset().value();
-  // A QUERY reply that is already in flight must not overwrite the requested state before the
-  // queued SET is built from it.
-  post_set_grace_ = POST_SET_GRACE_CYCLES;
   this->publish_state();
+  this->request_set_();
+}
 
-  if (controlState != ControlState::WAIT_DATA) {
-    controlState = ControlState::SEND_SET;
-  } else {
-    queuedCommand = ControlState::SEND_SET;
-  }
+void ClimateMideaXYE::request_set_() {
+  // A QUERY reply that is already in flight must not overwrite the requested state before the
+  // pending SET is built from it.
+  post_set_grace_ = POST_SET_GRACE_CYCLES;
+  set_pending_ = true;
 }
 
 void ClimateMideaXYE::setup() {
   // this->uart_->check_uart_settings(4800, 1, UART_CONFIG_PARITY_NONE, 8);
   this->last_on_mode_ = *this->supported_modes_.begin();
   controlState = ControlState::SEND_QUERY;
-  queuedCommand = ControlState::WAIT_DATA;
   ForceReadNextCycle = 1;
   followMeInit = false;
 
@@ -94,13 +92,8 @@ void ClimateMideaXYE::setPowerState(bool state) {
     this->mode = this->last_on_mode_;
   else
     this->mode = ClimateMode::CLIMATE_MODE_OFF;
-  post_set_grace_ = POST_SET_GRACE_CYCLES;  // see control()
-
-  if (controlState != ControlState::WAIT_DATA) {
-    controlState = ControlState::SEND_SET;
-  } else {
-    queuedCommand = ControlState::SEND_SET;
-  }
+  followMeInit = false;
+  this->request_set_();
 }
 
 void ClimateMideaXYE::setTransmitParams() {
@@ -160,25 +153,30 @@ void ClimateMideaXYE::sendRecv(uint8_t cmdSent) {
       if (cmdSent != CLIENT_COMMAND_SET && cmdSent != CLIENT_COMMAND_FOLLOWME) {
         ParseResponse();
       }
-      if (queuedCommand != ControlState::WAIT_DATA) {
-        controlState = queuedCommand;
-        queuedCommand = ControlState::WAIT_DATA;
-      } else {
-        switch (cmdSent) {
-          case CLIENT_COMMAND_QUERY:
-            controlState = ControlState::SEND_QUERY_EXTENDED;
-            break;
-          case CLIENT_COMMAND_SET:
-            controlState = ControlState::SEND_FOLLOWME;
-            break;
-          case CLIENT_COMMAND_QUERY_EXTENDED:
-            controlState = ControlState::SEND_QUERY;
-            break;
-          case CLIENT_COMMAND_FOLLOWME:
-            controlState = ControlState::SEND_QUERY;
-            break;
-        }
+      switch (cmdSent) {
+        case CLIENT_COMMAND_QUERY:
+          controlState = ControlState::SEND_QUERY_EXTENDED;
+          break;
+        case CLIENT_COMMAND_SET:
+          // Refresh Follow-Me after every SET, as the wired controller does. After a mode
+          // change followMeInit is false, so this sends the INIT subcommand right away
+          // instead of waiting for the next sensor reading.
+          if (follow_me_valid_ && this->mode != ClimateMode::CLIMATE_MODE_OFF)
+            follow_me_pending_ = true;
+          controlState = ControlState::SEND_QUERY;
+          break;
+        case CLIENT_COMMAND_FOLLOWME:
+          if (follow_me_in_flight_) {
+            followMeInit = true;
+            follow_me_retries_ = 0;
+          }
+          controlState = ControlState::SEND_QUERY;
+          break;
+        default:
+          controlState = ControlState::SEND_QUERY;
+          break;
       }
+      follow_me_in_flight_ = false;
     } else {
       // Distinguish a true no-reply from a corrupt/partial frame. On a silent
       // bus (wrong unit address, miswired/unterminated bus, or no unit present)
@@ -194,14 +192,16 @@ void ClimateMideaXYE::sendRecv(uint8_t cmdSent) {
         rx_data.print_debug(i, Constants::TAG, ESPHOME_LOG_LEVEL_WARN);
       }
       // Recover instead of deadlocking in WAIT_DATA: a missed, short, or
-      // over-long reply must not strand the state machine. Honor any queued
-      // command, otherwise restart the poll cycle on the next update().
-      if (queuedCommand != ControlState::WAIT_DATA) {
-        controlState = queuedCommand;
-        queuedCommand = ControlState::WAIT_DATA;
-      } else {
-        controlState = ControlState::SEND_QUERY;
+      // over-long reply must not strand the state machine. Pending requests are
+      // served first by update(); otherwise the poll cycle restarts.
+      // An unanswered Follow-Me frame is re-sent a few times, since the unit
+      // falls back to its own sensor if Follow-Me updates stop arriving.
+      if (follow_me_in_flight_ && follow_me_retries_ < FOLLOW_ME_MAX_RETRIES) {
+        follow_me_retries_++;
+        follow_me_pending_ = true;
       }
+      follow_me_in_flight_ = false;
+      controlState = ControlState::SEND_QUERY;
       // After recovering, count this miss and (if enabled) start an address
       // sweep once the bus has been unresponsive for discovery_after_ cycles.
       this->maybe_start_discovery_();
@@ -286,6 +286,51 @@ void ClimateMideaXYE::update() {
   // suspend the normal poll cycle so there is never more than one frame in flight.
   if (this->discovering_)
     return;
+  if (controlState == ControlState::WAIT_DATA)
+    return;
+
+  const bool unit_on = this->mode != ClimateMode::CLIMATE_MODE_OFF;
+
+  // Keep Follow-Me alive: repeat the last temperature if nothing was sent for
+  // follow_me_interval, whether or not the source sensor published.
+  if (follow_me_interval_ > 0 && follow_me_valid_ && unit_on && !follow_me_pending_ &&
+      millis() - last_follow_me_sent_ >= follow_me_interval_) {
+    follow_me_pending_ = true;
+  }
+
+  // Pending requests go ahead of the poll cycle: SET, static pressure, then Follow-Me.
+  if (set_pending_) {
+    set_pending_ = false;
+    setTransmitParams();
+    post_set_grace_ = POST_SET_GRACE_CYCLES;
+    sendRecv(CLIENT_COMMAND_SET);
+    return;
+  }
+  if (static_pressure_pending_) {
+    static_pressure_pending_ = false;
+    if (unit_on) {
+      ESP_LOGW(Constants::TAG, "Cannot set static pressure while unit is running");
+    } else {
+      build_static_pressure_frame_();
+      sendRecv(CLIENT_COMMAND_FOLLOWME);
+      ESP_LOGI(Constants::TAG, "Set static pressure.");
+      return;
+    }
+  }
+  if (follow_me_pending_) {
+    follow_me_pending_ = false;
+    // Wired controller does not send Follow-Me when off. Leave followMeInit
+    // untouched so the first frame after power-on is still an INIT.
+    if (unit_on) {
+      build_follow_me_frame_();
+      follow_me_in_flight_ = true;
+      last_follow_me_sent_ = millis();
+      sendRecv(CLIENT_COMMAND_FOLLOWME);
+      ESP_LOGI(Constants::TAG, "Sent Follow-Me data (%u)", lastFollowMeTemperature);
+      return;
+    }
+    follow_me_retries_ = 0;
+  }
   // Possible States:
   // 0: Waiting for Response from Command
   // 1: Sending Set C3 Command
@@ -293,26 +338,10 @@ void ClimateMideaXYE::update() {
   // 3: Sending Query C0 Command
   // 4: Sending Query C4 Command
   switch (controlState) {
-    case ControlState::SEND_SET: {
-      setTransmitParams();
-      post_set_grace_ = POST_SET_GRACE_CYCLES;
-      cmdSent = CLIENT_COMMAND_SET;
-      sendRecv(cmdSent);
-      break;
-    }
-    case ControlState::SEND_FOLLOWME: {
-      // If the AC mode changed, follow-me should be
-      // refreshed, if emulating the wired controller's
-      // behavior.
-      cmdSent = CLIENT_COMMAND_FOLLOWME;
-      sendRecv(cmdSent);
-      if (this->mode == ClimateMode::CLIMATE_MODE_OFF) {
-        ESP_LOGI(Constants::TAG, "Set static pressure.");
-      } else {
-        ESP_LOGI(Constants::TAG, "Sent Follow-Me data.");
-      }
-      break;
-    }
+    // SET and Follow-Me are served from the pending flags above; these states
+    // only start a fresh poll cycle.
+    case ControlState::SEND_SET:
+    case ControlState::SEND_FOLLOWME:
     case ControlState::SEND_QUERY: {
       tx_data = TransmitData(Command::QUERY, this->address_);
       tx_data.update_crc();
@@ -362,6 +391,13 @@ void ClimateMideaXYE::ParseResponse() {
                  "Post-SET grace: ignoring reported mode=%d (%u cycle(s) remaining)",
                  static_cast<int>(mode), post_set_grace_);
       } else {
+        if (mode != this->mode && mode != ClimateMode::CLIMATE_MODE_OFF) {
+          // Mode changed outside Home Assistant (remote, wall controller): restart
+          // Follow-Me with an INIT frame, as after a mode change we requested.
+          followMeInit = false;
+          if (follow_me_valid_)
+            follow_me_pending_ = true;
+        }
         update_property(this->mode, mode, need_publish);
         if (mode != ClimateMode::CLIMATE_MODE_OFF) {
           this->last_on_mode_ = mode;
@@ -586,6 +622,7 @@ void ClimateMideaXYE::dump_config() {
   ESP_LOGCONFIG(Constants::TAG, "MideaXYE:");
   ESP_LOGCONFIG(Constants::TAG, "  [x] Period: %dms", this->get_update_interval());
   ESP_LOGCONFIG(Constants::TAG, "  [x] Response timeout: %dms", this->response_timeout);
+  ESP_LOGCONFIG(Constants::TAG, "  [x] Follow-Me resend interval: %ums", (unsigned) this->follow_me_interval_);
   ESP_LOGCONFIG(Constants::TAG, "  [x] Use Fahrenheit: %d", this->use_fahrenheit_);
 
 #ifdef USE_REMOTE_TRANSMITTER
@@ -601,31 +638,12 @@ void ClimateMideaXYE::do_follow_me(float temperature, bool beeper) {
   IrFollowMeData data(static_cast<uint8_t>(lroundf(temperature)), beeper);
   this->transmitter_.transmit(data);
 #else
-  // Prepare Follow-Me command for temperature update
-  tx_data = TransmitData(Command::FOLLOW_ME, this->address_);
-  auto &d = tx_data.message.data.standard;
-
-  // timer_stop is a subcommand type field for Follow-Me commands.
-  // Subcommand values: 0x06=Init, 0x02=Update, 0x04=Static pressure
-  // The followMeInit flag tracks whether we've sent the initialization command.
-  // It gets reset to false whenever the AC mode changes (see control() function),
-  // ensuring a proper initialization sequence after mode changes.
-  d.timer_stop = followMeInit ? FOLLOWME_SUBCOMMAND_UPDATE : FOLLOWME_SUBCOMMAND_INIT;
-  if (!followMeInit)
-    followMeInit = true;
+  // Store the value only. The frame is built when it is sent (see update()), so a
+  // SET or query built in the meantime cannot overwrite it.
   lastFollowMeTemperature = static_cast<uint8_t>(lroundf(temperature));
-  d.mode_flags = static_cast<ModeFlags>(lastFollowMeTemperature);
-  tx_data.update_crc();
-  // Only send if mode is something other than off.
-  // Wired controller does not send Follow-Me command when off.
-  if (this->mode != ClimateMode::CLIMATE_MODE_OFF) {
-    if (controlState != ControlState::WAIT_DATA) {
-      controlState = ControlState::SEND_FOLLOWME;
-    } else {
-      queuedCommand = ControlState::SEND_FOLLOWME;
-    }
-    ESP_LOGI(Constants::TAG, "Queued Follow-Me data.");
-  }
+  follow_me_valid_ = true;
+  follow_me_pending_ = true;
+  follow_me_retries_ = 0;
 #endif
 }
 
@@ -635,24 +653,33 @@ void ClimateMideaXYE::set_static_pressure(uint8_t static_pressure) {
     return;
   }
 
-  // Prepare Follow-Me command for static pressure setting
+  if (this->mode != ClimateMode::CLIMATE_MODE_OFF) {
+    ESP_LOGW(Constants::TAG, "Cannot set static pressure while unit is running");
+    return;
+  }
+  static_pressure_value_ = static_pressure;
+  static_pressure_pending_ = true;
+  ESP_LOGI(Constants::TAG, "Queued setting static pressure to %d", static_pressure);
+}
+
+void ClimateMideaXYE::build_follow_me_frame_() {
   tx_data = TransmitData(Command::FOLLOW_ME, this->address_);
   auto &d = tx_data.message.data.standard;
-  d.target_temperature.value = static_cast<uint8_t>(STATIC_PRESSURE_FLAG | (static_pressure & STATIC_PRESSURE_VALUE_MASK));
+  // timer_stop carries the Follow-Me subcommand: INIT (0x06) until the unit has
+  // acknowledged one since the last mode change, then UPDATE (0x02).
+  d.timer_stop = followMeInit ? FOLLOWME_SUBCOMMAND_UPDATE : FOLLOWME_SUBCOMMAND_INIT;
+  d.mode_flags = static_cast<ModeFlags>(lastFollowMeTemperature);
+  tx_data.update_crc();
+}
+
+void ClimateMideaXYE::build_static_pressure_frame_() {
+  tx_data = TransmitData(Command::FOLLOW_ME, this->address_);
+  auto &d = tx_data.message.data.standard;
+  d.target_temperature.value =
+      static_cast<uint8_t>(STATIC_PRESSURE_FLAG | (static_pressure_value_ & STATIC_PRESSURE_VALUE_MASK));
   d.timer_stop = FOLLOWME_SUBCOMMAND_STOP;
   d.mode_flags = static_cast<ModeFlags>(lastFollowMeTemperature);
   tx_data.update_crc();
-
-  if (this->mode == ClimateMode::CLIMATE_MODE_OFF) {
-    if (controlState != ControlState::WAIT_DATA) {
-      controlState = ControlState::SEND_FOLLOWME;
-    } else {
-      queuedCommand = ControlState::SEND_FOLLOWME;
-    }
-    ESP_LOGI(Constants::TAG, "Queued setting static pressure to %d", static_pressure);
-  } else {
-    ESP_LOGW(Constants::TAG, "Cannot set static pressure while unit is running");
-  }
 }
 
 void ClimateMideaXYE::do_swing_step() {
@@ -691,7 +718,8 @@ void ClimateMideaXYE::on_follow_me_sensor_update_(float state) {
 
 void ClimateMideaXYE::update_current_temperature_from_sensors_(bool &need_publish) {
   // Use follow_me_sensor as current_temperature if available, otherwise use internal temperature
-  if (this->follow_me_sensor_ != nullptr && this->follow_me_sensor_->has_state() &&
+  if (!this->current_temperature_from_unit_ && this->follow_me_sensor_ != nullptr &&
+      this->follow_me_sensor_->has_state() &&
       !std::isnan(this->follow_me_sensor_->state)) {
     update_property(this->current_temperature, this->follow_me_sensor_->state, need_publish);
   } else if (!std::isnan(this->internal_temperature_)) {

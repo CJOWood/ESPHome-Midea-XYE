@@ -64,6 +64,8 @@ CONF_POWER_USAGE = "power_usage"
 CONF_HUMIDITY_SETPOINT = "humidity_setpoint"
 CONF_STATIC_PRESSURE = "static_pressure"
 CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
+CONF_FOLLOW_ME_INTERVAL = "follow_me_interval"
+CONF_CURRENT_TEMPERATURE_FROM_UNIT = "current_temperature_from_unit"
 CONF_INTERNAL_CURRENT_TEMPERATURE = "internal_current_temperature"
 CONF_DEFROST = "defrost"
 CONF_COMPRESSOR_ACTIVE = "compressor_active"
@@ -285,6 +287,12 @@ CONFIG_SCHEMA = cv.All(
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
             cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
+            # Re-send the last Follow-Me temperature this often while the unit is on,
+            # even if the source sensor does not publish. 0s disables.
+            cv.Optional(CONF_FOLLOW_ME_INTERVAL, default="30s"): cv.positive_time_period_milliseconds,
+            # Report the unit's own room temperature (T1) as current_temperature even when
+            # follow_me_sensor is set. With Follow-Me active, T1 echoes the value sent.
+            cv.Optional(CONF_CURRENT_TEMPERATURE_FROM_UNIT, default=False): cv.boolean,
             cv.Optional(CONF_INTERNAL_CURRENT_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
@@ -426,6 +434,8 @@ async def to_code(config):
     cg.add(var.set_compressor_aware_action(config[CONF_COMPRESSOR_AWARE_ACTION]))
     cg.add(var.set_sync_fan_mode_from_device(config[CONF_SYNC_FAN_MODE_FROM_DEVICE]))
     cg.add(var.set_target_temperature_from_c0(config[CONF_TARGET_TEMPERATURE_FROM_C0]))
+    cg.add(var.set_follow_me_interval(config[CONF_FOLLOW_ME_INTERVAL].total_milliseconds))
+    cg.add(var.set_current_temperature_from_unit(config[CONF_CURRENT_TEMPERATURE_FROM_UNIT]))
     if CONF_TRANSMITTER_ID in config:
         cg.add_define("USE_REMOTE_TRANSMITTER")
         transmitter_ = await cg.get_variable(config[CONF_TRANSMITTER_ID])
