@@ -1,10 +1,11 @@
 from esphome.core import coroutine
 from esphome import automation
-from esphome.components import binary_sensor, climate, sensor, text_sensor, uart, remote_transmitter, number
+from esphome.components import binary_sensor, climate, sensor, uart, remote_transmitter, number
 from esphome.components.remote_base import CONF_TRANSMITTER_ID
 import esphome.config_validation as cv
 import esphome.codegen as cg
 from esphome.const import (
+    CONF_ADDRESS,
     CONF_AUTOCONF,
     CONF_BEEPER,
     CONF_CUSTOM_FAN_MODES,
@@ -29,7 +30,6 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
     ICON_POWER,
     ICON_THERMOMETER,
-    ICON_FAN,
     ICON_WATER_PERCENT,
     ICON_TIMER,
     ICON_BUG,
@@ -49,8 +49,8 @@ from esphome.components.climate import (
 )
 
 #CODEOWNERS = ["@dudanov"]
-DEPENDENCIES = ["climate", "uart", "wifi", "switch", "text_sensor"]
-AUTO_LOAD = ["binary_sensor", "number", "sensor", "text_sensor"]
+DEPENDENCIES = ["climate", "uart"]
+AUTO_LOAD = ["binary_sensor", "number", "sensor"]
 CONF_OUTDOOR_TEMPERATURE = "outdoor_temperature"
 CONF_TEMPERATURE_2A = "temperature_2a"
 CONF_TEMPERATURE_2B = "temperature_2b"
@@ -58,17 +58,26 @@ CONF_TEMPERATURE_3 = "temperature_3"
 CONF_CURRENT = "current"
 CONF_TIMER_START = "timer_start"
 CONF_TIMER_STOP = "timer_stop"
-CONF_DEFROST = "defrost"
 CONF_ERROR_FLAGS = "error_flags"
 CONF_PROTECT_FLAGS = "protect_flags"
-CONF_FAN_SPEED = "fan_speed"
 CONF_POWER_USAGE = "power_usage"
 CONF_HUMIDITY_SETPOINT = "humidity_setpoint"
 CONF_STATIC_PRESSURE = "static_pressure"
-midea_ac_ns = cg.esphome_ns.namespace("midea").namespace("ac")
-AirConditioner = midea_ac_ns.class_("AirConditioner", climate.Climate, cg.Component)
-StaticPressureNumber = midea_ac_ns.class_("StaticPressureNumber", number.Number, cg.Component)
-Capabilities = midea_ac_ns.namespace("Constants")
+CONF_FOLLOW_ME_SENSOR = "follow_me_sensor"
+CONF_INTERNAL_CURRENT_TEMPERATURE = "internal_current_temperature"
+CONF_DEFROST = "defrost"
+CONF_COMPRESSOR_ACTIVE = "compressor_active"
+CONF_FAN_SPEED = "fan_speed"
+CONF_COMPRESSOR_AWARE_ACTION = "compressor_aware_action"
+CONF_SYNC_FAN_MODE_FROM_DEVICE = "sync_fan_mode_from_device"
+CONF_TARGET_TEMPERATURE_FROM_C0 = "target_temperature_from_c0"
+CONF_AUTO_DISCOVER = "auto_discover"
+CONF_DISCOVERY_AFTER = "discovery_after"
+CONF_DISCOVERED_ADDRESS = "discovered_address"
+midea_xye_ns = cg.esphome_ns.namespace("midea").namespace("xye")
+ClimateMideaXYE = midea_xye_ns.class_("ClimateMideaXYE", climate.Climate, cg.Component)
+StaticPressureNumber = midea_xye_ns.class_("StaticPressureNumber", number.Number, cg.Component)
+Capabilities = midea_xye_ns.namespace("Constants")
 
 def templatize(value):
     if isinstance(value, cv.Schema):
@@ -81,7 +90,7 @@ def templatize(value):
 
 def register_action(name, type_, schema):
     validator = templatize(schema).extend(MIDEA_ACTION_BASE_SCHEMA)
-    registerer = automation.register_action(f"midea_ac.{name}", type_, validator)
+    registerer = automation.register_action(f"midea_xye.{name}", type_, validator, synchronous=True)
 
     def decorator(func):
         async def new_func(config, action_id, template_arg, args):
@@ -132,12 +141,33 @@ validate_custom_fan_modes = cv.enum(CUSTOM_FAN_MODES, upper=True)
 validate_custom_presets = cv.enum(CUSTOM_PRESETS, upper=True)
 
 CONFIG_SCHEMA = cv.All(
-    climate.climate_schema(AirConditioner).extend(
+    climate.climate_schema(ClimateMideaXYE).extend(
         {
-            cv.GenerateID(): cv.declare_id(AirConditioner),
+            cv.GenerateID(): cv.declare_id(ClimateMideaXYE),
+            # Destination unit ID = the unit's centralised-control rotary-dial
+            # address (0..0x3F per protocol; a single hex dial covers 0x0..0xF).
+            # Defaults to 0x00 for a single unit on a private bus.
+            cv.Optional(CONF_ADDRESS, default=0): cv.int_range(min=0, max=0x3F),
             cv.Optional(CONF_PERIOD, default="1s"): cv.time_period,
             cv.Optional(CONF_TIMEOUT, default="100ms"): cv.time_period,
             cv.Optional(CONF_USE_FAHRENHEIT, default=False): cv.boolean,
+            # Opt-in: derive the climate action from the C0 byte-19 compressor flag
+            # and the defrost state. Off by default while byte 19 is still provisional;
+            # legacy "fan running implies heating/cooling" behaviour is used when false.
+            cv.Optional(CONF_COMPRESSOR_AWARE_ACTION, default=False): cv.boolean,
+            # Opt-in: sync this->fan_mode from C4 target_fan_speed (commanded speed from the
+            # physical thermostat), so Home Assistant reflects fan mode changes even when
+            # not triggered by an HA command.
+            cv.Optional(CONF_SYNC_FAN_MODE_FROM_DEVICE, default=False): cv.boolean,
+            # Opt-in: read the target setpoint from the C0 (QUERY) response instead of C4
+            # (QUERY_EXTENDED). For units that never answer C4 and would otherwise report a
+            # null target temperature. C0 carries the setpoint in the same encoding C4 uses.
+            cv.Optional(CONF_TARGET_TEMPERATURE_FROM_C0, default=False): cv.boolean,
+            # Opt-in: if the configured address is unresponsive for `discovery_after`
+            # poll cycles, sweep the address range with read-only C0 probes and adopt
+            # the first unit that answers. For an isolated one-unit-per-ESP bus.
+            cv.Optional(CONF_AUTO_DISCOVER, default=False): cv.boolean,
+            cv.Optional(CONF_DISCOVERY_AFTER, default=10): cv.int_range(min=1, max=1000),
             cv.OnlyWith(CONF_TRANSMITTER_ID, "remote_transmitter"): cv.use_id(
                 remote_transmitter.RemoteTransmitterComponent
             ),
@@ -162,28 +192,45 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_OUTDOOR_TEMPERATURE): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
-                accuracy_decimals=1,
+                accuracy_decimals=2,
                 device_class=DEVICE_CLASS_TEMPERATURE,
                 state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            # Physical fan speed as a monotonic ordinal: 0=off, 1=low, 2=medium, 3=high.
+            # The raw protocol nibble is not monotonic, so it is remapped before publishing.
+            cv.Optional(CONF_FAN_SPEED): sensor.sensor_schema(
+                icon="mdi:fan",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            # Publishes the unit address that auto-discovery locked onto (its dial value).
+            # state_class is required for Home Assistant to honour accuracy_decimals=0;
+            # without it HA ignores the precision hint and renders the raw float ("1.0").
+            cv.Optional(CONF_DISCOVERED_ADDRESS): sensor.sensor_schema(
+                icon="mdi:identifier",
+                accuracy_decimals=0,
+                state_class=STATE_CLASS_MEASUREMENT,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             cv.Optional(CONF_TEMPERATURE_2A): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
-                accuracy_decimals=1,
+                accuracy_decimals=2,
                 device_class=DEVICE_CLASS_TEMPERATURE,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
             cv.Optional(CONF_TEMPERATURE_2B): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
-                accuracy_decimals=1,
+                accuracy_decimals=2,
                 device_class=DEVICE_CLASS_TEMPERATURE,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
             cv.Optional(CONF_TEMPERATURE_3): sensor.sensor_schema(
                 unit_of_measurement=UNIT_CELSIUS,
                 icon=ICON_THERMOMETER,
-                accuracy_decimals=1,
+                accuracy_decimals=2,
                 device_class=DEVICE_CLASS_TEMPERATURE,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
@@ -208,10 +255,6 @@ CONFIG_SCHEMA = cv.All(
                 device_class=DEVICE_CLASS_DURATION,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
-            cv.Optional(CONF_DEFROST): binary_sensor.binary_sensor_schema(
-                icon="mdi:snowflake-thermometer",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-            ),
             cv.Optional(CONF_ERROR_FLAGS): sensor.sensor_schema(
                 unit_of_measurement=UNIT_EMPTY,
                 icon=ICON_BUG,
@@ -225,9 +268,6 @@ CONFIG_SCHEMA = cv.All(
                 accuracy_decimals=0,
                 device_class=DEVICE_CLASS_EMPTY,
                 state_class=STATE_CLASS_MEASUREMENT,
-            ),
-            cv.Optional(CONF_FAN_SPEED): text_sensor.text_sensor_schema(
-                icon=ICON_FAN,
             ),
 
             cv.Optional(CONF_POWER_USAGE): sensor.sensor_schema(
@@ -244,6 +284,22 @@ CONFIG_SCHEMA = cv.All(
                 device_class=DEVICE_CLASS_HUMIDITY,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
+            cv.Optional(CONF_FOLLOW_ME_SENSOR): cv.use_id(sensor.Sensor),
+            cv.Optional(CONF_INTERNAL_CURRENT_TEMPERATURE): sensor.sensor_schema(
+                unit_of_measurement=UNIT_CELSIUS,
+                icon=ICON_THERMOMETER,
+                accuracy_decimals=2,
+                device_class=DEVICE_CLASS_TEMPERATURE,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
+            cv.Optional(CONF_DEFROST): binary_sensor.binary_sensor_schema(
+                icon="mdi:snowflake-thermometer",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
+            cv.Optional(CONF_COMPRESSOR_ACTIVE): binary_sensor.binary_sensor_schema(
+                icon="mdi:engine",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
         }
     )
     .extend(uart.UART_DEVICE_SCHEMA)
@@ -252,18 +308,18 @@ CONFIG_SCHEMA = cv.All(
 )
 
 # Actions
-FollowMeAction = midea_ac_ns.class_("FollowMeAction", automation.Action)
-DisplayToggleAction = midea_ac_ns.class_("DisplayToggleAction", automation.Action)
-SwingStepAction = midea_ac_ns.class_("SwingStepAction", automation.Action)
-BeeperOnAction = midea_ac_ns.class_("BeeperOnAction", automation.Action)
-BeeperOffAction = midea_ac_ns.class_("BeeperOffAction", automation.Action)
-PowerOnAction = midea_ac_ns.class_("PowerOnAction", automation.Action)
-PowerOffAction = midea_ac_ns.class_("PowerOffAction", automation.Action)
-PowerToggleAction = midea_ac_ns.class_("PowerToggleAction", automation.Action)
+FollowMeAction = midea_xye_ns.class_("FollowMeAction", automation.Action)
+DisplayToggleAction = midea_xye_ns.class_("DisplayToggleAction", automation.Action)
+SwingStepAction = midea_xye_ns.class_("SwingStepAction", automation.Action)
+BeeperOnAction = midea_xye_ns.class_("BeeperOnAction", automation.Action)
+BeeperOffAction = midea_xye_ns.class_("BeeperOffAction", automation.Action)
+PowerOnAction = midea_xye_ns.class_("PowerOnAction", automation.Action)
+PowerOffAction = midea_xye_ns.class_("PowerOffAction", automation.Action)
+PowerToggleAction = midea_xye_ns.class_("PowerToggleAction", automation.Action)
 
 MIDEA_ACTION_BASE_SCHEMA = cv.Schema(
     {
-        cv.GenerateID(CONF_ID): cv.use_id(AirConditioner),
+        cv.GenerateID(CONF_ID): cv.use_id(ClimateMideaXYE),
     }
 )
 
@@ -361,9 +417,15 @@ async def to_code(config):
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
     await climate.register_climate(var, config)
+    cg.add(var.set_address(config[CONF_ADDRESS]))
+    cg.add(var.set_auto_discover(config[CONF_AUTO_DISCOVER]))
+    cg.add(var.set_discovery_after(config[CONF_DISCOVERY_AFTER]))
     cg.add(var.set_period(config[CONF_PERIOD].total_milliseconds))
     cg.add(var.set_response_timeout(config[CONF_TIMEOUT].total_milliseconds))
     cg.add(var.set_use_fahrenheit(config[CONF_USE_FAHRENHEIT]))
+    cg.add(var.set_compressor_aware_action(config[CONF_COMPRESSOR_AWARE_ACTION]))
+    cg.add(var.set_sync_fan_mode_from_device(config[CONF_SYNC_FAN_MODE_FROM_DEVICE]))
+    cg.add(var.set_target_temperature_from_c0(config[CONF_TARGET_TEMPERATURE_FROM_C0]))
     if CONF_TRANSMITTER_ID in config:
         cg.add_define("USE_REMOTE_TRANSMITTER")
         transmitter_ = await cg.get_variable(config[CONF_TRANSMITTER_ID])
@@ -389,6 +451,12 @@ async def to_code(config):
     if CONF_OUTDOOR_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_OUTDOOR_TEMPERATURE])
         cg.add(var.set_outdoor_temperature_sensor(sens))
+    if CONF_FAN_SPEED in config:
+        sens = await sensor.new_sensor(config[CONF_FAN_SPEED])
+        cg.add(var.set_fan_speed_sensor(sens))
+    if CONF_DISCOVERED_ADDRESS in config:
+        sens = await sensor.new_sensor(config[CONF_DISCOVERED_ADDRESS])
+        cg.add(var.set_discovered_address_sensor(sens))
     if CONF_TEMPERATURE_2A in config:
         sens = await sensor.new_sensor(config[CONF_TEMPERATURE_2A])
         cg.add(var.set_temperature_2a_sensor(sens))
@@ -407,21 +475,27 @@ async def to_code(config):
     if CONF_TIMER_STOP in config:
         sens = await sensor.new_sensor(config[CONF_TIMER_STOP])
         cg.add(var.set_timer_stop_sensor(sens))
-    if CONF_DEFROST in config:
-        sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROST])
-        cg.add(var.set_defrost_sensor(sens))
     if CONF_ERROR_FLAGS in config:
         sens = await sensor.new_sensor(config[CONF_ERROR_FLAGS])
         cg.add(var.set_error_flags_sensor(sens))
     if CONF_PROTECT_FLAGS in config:
         sens = await sensor.new_sensor(config[CONF_PROTECT_FLAGS])
         cg.add(var.set_protect_flags_sensor(sens))
-    if CONF_FAN_SPEED in config:
-        sens = await text_sensor.new_text_sensor(config[CONF_FAN_SPEED])
-        cg.add(var.set_fan_speed_sensor(sens))
     if CONF_POWER_USAGE in config:
         sens = await sensor.new_sensor(config[CONF_POWER_USAGE])
         cg.add(var.set_power_sensor(sens))
     if CONF_HUMIDITY_SETPOINT in config:
         sens = await sensor.new_sensor(config[CONF_HUMIDITY_SETPOINT])
         cg.add(var.set_humidity_setpoint_sensor(sens))
+    if CONF_FOLLOW_ME_SENSOR in config:
+        sens = await cg.get_variable(config[CONF_FOLLOW_ME_SENSOR])
+        cg.add(var.set_follow_me_sensor(sens))
+    if CONF_INTERNAL_CURRENT_TEMPERATURE in config:
+        sens = await sensor.new_sensor(config[CONF_INTERNAL_CURRENT_TEMPERATURE])
+        cg.add(var.set_internal_current_temperature_sensor(sens))
+    if CONF_DEFROST in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROST])
+        cg.add(var.set_defrost_sensor(sens))
+    if CONF_COMPRESSOR_ACTIVE in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_COMPRESSOR_ACTIVE])
+        cg.add(var.set_compressor_active_sensor(sens))
