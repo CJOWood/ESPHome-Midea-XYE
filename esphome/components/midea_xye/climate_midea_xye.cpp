@@ -177,7 +177,7 @@ void ClimateMideaXYE::finish_reply_(uint8_t cmdSent, bool valid, size_t received
     // (i.e. one that never triggered an auto-discovery sweep).
     this->publish_discovered_address_();
     // Log incoming message at debug level
-    rx_data.print_debug(i, Constants::TAG, ESPHOME_LOG_LEVEL_DEBUG, this->use_fahrenheit_);
+    rx_data.print_debug(RX_MESSAGE_LENGTH, Constants::TAG, ESPHOME_LOG_LEVEL_DEBUG, this->use_fahrenheit_);
     // Don't parse responses to SET or FOLLOW_ME commands to avoid
     // overwriting the mode we just set. The AC state will be updated
     // on subsequent QUERY cycles.
