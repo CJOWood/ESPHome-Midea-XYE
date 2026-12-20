@@ -115,7 +115,7 @@ size_t ReceiveData::print_debug(size_t left, const char *tag, int level, bool us
       break;
     
     case Command::FOLLOW_ME:
-      left = message.data.follow_me_response.print_debug(tag, left, level);
+      left = message.data.follow_me_response.print_debug(tag, left, level, use_fahrenheit);
       break;
     
     case Command::LOCK:
