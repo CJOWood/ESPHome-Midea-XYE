@@ -132,89 +132,105 @@ void ClimateMideaXYE::sendRecv(uint8_t cmdSent) {
   this->uart_->write_array(tx_data.raw, TX_MESSAGE_LENGTH);
   this->uart_->flush();
   controlState = ControlState::WAIT_DATA;
-  // Delay for response_timeout ms to allow response from the AC unit.
+  reply_buffer_.reset();
   this->set_timeout("read-result", this->response_timeout, [this, cmdSent]() {
-    // digitalWrite(ComControlPin, RS485_RX_PIN_VALUE);
-
-    uint8_t i = 0;
-    while (this->uart_->available()) {
-      if (i < RX_MESSAGE_LENGTH)
-        this->uart_->read_byte(&rx_data.raw[i]);
-      i++;
-    }
-    if (i == RX_MESSAGE_LENGTH) {
-      // The configured address answered: the bus is responsive, clear the miss
-      // counter so a transient gap never accumulates toward a needless sweep.
-      this->miss_count_ = 0;
-      // A unit answered at the active address; surface it so the sensor never
-      // sits at "Unknown" for a unit that responds at its configured address
-      // (i.e. one that never triggered an auto-discovery sweep).
-      this->publish_discovered_address_();
-      // Log incoming message at debug level
-      rx_data.print_debug(i, Constants::TAG, ESPHOME_LOG_LEVEL_DEBUG, this->use_fahrenheit_);
-      // Don't parse responses to SET or FOLLOW_ME commands to avoid
-      // overwriting the mode we just set. The AC state will be updated
-      // on subsequent QUERY cycles.
-      if (cmdSent != CLIENT_COMMAND_SET && cmdSent != CLIENT_COMMAND_FOLLOWME) {
-        ParseResponse();
-      }
-      switch (cmdSent) {
-        case CLIENT_COMMAND_QUERY:
-          controlState = ControlState::SEND_QUERY_EXTENDED;
-          break;
-        case CLIENT_COMMAND_SET:
-          // Refresh Follow-Me after every SET, as the wired controller does. After a mode
-          // change followMeInit is false, so this sends the INIT subcommand right away
-          // instead of waiting for the next sensor reading.
-          if (follow_me_valid_ && this->mode != ClimateMode::CLIMATE_MODE_OFF)
-            follow_me_pending_ = true;
-          controlState = ControlState::SEND_QUERY;
-          break;
-        case CLIENT_COMMAND_FOLLOWME:
-          if (follow_me_in_flight_) {
-            // Ignore an acknowledgement for a frame built before a later mode change:
-            // that change still needs its own INIT.
-            if (follow_me_frame_epoch_ == mode_epoch_)
-              followMeInit = true;
-            follow_me_retries_ = 0;
-          }
-          controlState = ControlState::SEND_QUERY;
-          break;
-        default:
-          controlState = ControlState::SEND_QUERY;
-          break;
-      }
-      follow_me_in_flight_ = false;
-    } else {
-      // Distinguish a true no-reply from a corrupt/partial frame. On a silent
-      // bus (wrong unit address, miswired/unterminated bus, or no unit present)
-      // this branch fires every poll cycle, so logging the expected 0-byte case
-      // at WARN would spam a warning every ~second. Log no-reply at DEBUG and
-      // reserve WARN for an actual short/over-long frame, which is genuinely
-      // suspicious and worth surfacing.
-      if (i == 0) {
-        ESP_LOGD(Constants::TAG, "No response for command %02X", cmdSent);
-      } else {
-        ESP_LOGW(Constants::TAG, "Bad response length (%u bytes, expected %u) for Command %02X; resyncing",
-                 i, RX_MESSAGE_LENGTH, cmdSent);
-        rx_data.print_debug(i, Constants::TAG, ESPHOME_LOG_LEVEL_WARN);
-      }
-      // Recover instead of deadlocking in WAIT_DATA: a missed, short, or
-      // over-long reply must not strand the state machine. Pending requests are
-      // served first by update(); otherwise the poll cycle restarts.
-      // An unanswered Follow-Me frame is re-sent a few times, since the unit
-      // falls back to its own sensor if Follow-Me updates stop arriving.
-      if (follow_me_in_flight_ && follow_me_retries_ < FOLLOW_ME_MAX_RETRIES) {
-        follow_me_retries_++;
-        follow_me_pending_ = true;
-      }
-      follow_me_in_flight_ = false;
-      controlState = ControlState::SEND_QUERY;
-      // After recovering, count this miss and (if enabled) start an address
-      // sweep once the bus has been unresponsive for discovery_after_ cycles.
-      this->maybe_start_discovery_();
-    }
+    read_reply_(cmdSent, false);
   });
+}
+
+void ClimateMideaXYE::read_reply_(uint8_t command, bool probe, bool final_read) {
+  const auto address = probe ? scan_addr_ : address_;
+  bool valid = false;
+  // Bound work to the current snapshot, even on a continuously busy bus.
+  const size_t available = uart_->available();
+  size_t received = reply_buffer_.size();
+  for (size_t n = 0; n < available; ++n) {
+    uint8_t byte;
+    if (!uart_->read_byte(&byte))
+      break;
+    ++received;
+    if (!valid)
+      valid = reply_buffer_.push(byte, command, address, rx_data);
+  }
+  // Allow one extra 40 ms for a partial frame. Silence still uses the
+  // configured timeout and the state machine stays busy during the grace period.
+  if (!valid && !final_read && reply_buffer_.size()) {
+    this->set_timeout("reply-tail", 40, [this, command, probe]() {
+      read_reply_(command, probe, true);
+    });
+    return;
+  }
+  reply_buffer_.reset();
+  if (probe)
+    finish_probe_(valid);
+  else
+    finish_reply_(command, valid, received);
+}
+
+void ClimateMideaXYE::finish_reply_(uint8_t cmdSent, bool valid, size_t received) {
+  if (valid) {
+    // The configured address answered: the bus is responsive, clear the miss
+    // counter so a transient gap never accumulates toward a needless sweep.
+    this->miss_count_ = 0;
+    // A unit answered at the active address; surface it so the sensor never
+    // sits at "Unknown" for a unit that responds at its configured address
+    // (i.e. one that never triggered an auto-discovery sweep).
+    this->publish_discovered_address_();
+    // Log incoming message at debug level
+    rx_data.print_debug(i, Constants::TAG, ESPHOME_LOG_LEVEL_DEBUG, this->use_fahrenheit_);
+    // Don't parse responses to SET or FOLLOW_ME commands to avoid
+    // overwriting the mode we just set. The AC state will be updated
+    // on subsequent QUERY cycles.
+    if (cmdSent != CLIENT_COMMAND_SET && cmdSent != CLIENT_COMMAND_FOLLOWME) {
+      ParseResponse();
+    }
+    switch (cmdSent) {
+      case CLIENT_COMMAND_QUERY:
+        controlState = ControlState::SEND_QUERY_EXTENDED;
+        break;
+      case CLIENT_COMMAND_SET:
+        // Refresh Follow-Me after every SET, as the wired controller does. After a mode
+        // change followMeInit is false, so this sends the INIT subcommand right away
+        // instead of waiting for the next sensor reading.
+        if (follow_me_valid_ && this->mode != ClimateMode::CLIMATE_MODE_OFF)
+          follow_me_pending_ = true;
+        controlState = ControlState::SEND_QUERY;
+        break;
+      case CLIENT_COMMAND_FOLLOWME:
+        if (follow_me_in_flight_) {
+          // Ignore an acknowledgement for a frame built before a later mode change:
+          // that change still needs its own INIT.
+          if (follow_me_frame_epoch_ == mode_epoch_)
+            followMeInit = true;
+          follow_me_retries_ = 0;
+        }
+        controlState = ControlState::SEND_QUERY;
+        break;
+      default:
+        controlState = ControlState::SEND_QUERY;
+        break;
+    }
+    follow_me_in_flight_ = false;
+  } else {
+    if (received == 0)
+      ESP_LOGD(Constants::TAG, "No response for command %02X", cmdSent);
+    else
+      ESP_LOGW(Constants::TAG, "No valid reply for command %02X (%zu bytes)", cmdSent, received);
+    // Recover instead of deadlocking in WAIT_DATA: a missed, short, or
+    // over-long reply must not strand the state machine. Pending requests are
+    // served first by update(); otherwise the poll cycle restarts.
+    // An unanswered Follow-Me frame is re-sent a few times, since the unit
+    // falls back to its own sensor if Follow-Me updates stop arriving.
+    if (follow_me_in_flight_ && follow_me_retries_ < FOLLOW_ME_MAX_RETRIES) {
+      follow_me_retries_++;
+      follow_me_pending_ = true;
+    }
+    follow_me_in_flight_ = false;
+    controlState = ControlState::SEND_QUERY;
+    // After recovering, count this miss and (if enabled) start an address
+    // sweep once the bus has been unresponsive for discovery_after_ cycles.
+    this->maybe_start_discovery_();
+  }
 }
 
 void ClimateMideaXYE::maybe_start_discovery_() {
@@ -249,24 +265,21 @@ void ClimateMideaXYE::send_probe_() {
   this->tx_data.print_debug(Constants::TAG, TX_MESSAGE_LENGTH, ESPHOME_LOG_LEVEL_DEBUG);
   this->uart_->write_array(this->tx_data.raw, TX_MESSAGE_LENGTH);
   this->uart_->flush();
+  reply_buffer_.reset();
   this->set_timeout("discover-read", this->response_timeout, [this]() {
-    uint8_t i = 0;
-    while (this->uart_->available()) {
-      if (i < RX_MESSAGE_LENGTH)
-        this->uart_->read_byte(&this->rx_data.raw[i]);
-      i++;
-    }
-    const bool found = (i == RX_MESSAGE_LENGTH) && this->rx_data.is_valid() &&
-                       (this->rx_data.message.frame.header.source == this->scan_addr_);
-    if (found) {
-      this->finish_discovery_(true, this->scan_addr_);
-    } else if (this->scan_addr_ >= this->scan_max_) {
-      this->finish_discovery_(false, 0x00);
-    } else {
-      this->scan_addr_++;
-      this->set_timeout("discover-gap", 10, [this]() { this->send_probe_(); });
-    }
+    read_reply_(CLIENT_COMMAND_QUERY, true);
   });
+}
+
+void ClimateMideaXYE::finish_probe_(bool found) {
+  if (found) {
+    this->finish_discovery_(true, this->scan_addr_);
+  } else if (this->scan_addr_ >= this->scan_max_) {
+    this->finish_discovery_(false, 0x00);
+  } else {
+    this->scan_addr_++;
+    this->set_timeout("discover-gap", 10, [this]() { this->send_probe_(); });
+  }
 }
 
 void ClimateMideaXYE::finish_discovery_(bool found, uint8_t addr) {

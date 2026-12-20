@@ -153,10 +153,9 @@ using SetResponseData = QueryResponseData;
  * @brief FOLLOW_ME command response data (Server to Client, command 0xC6)
  * Size: 24 bytes (bytes 6-29, excluding frame, CRC, and prologue)
  * 
- * Uses QueryResponseData structure as it contains the most information.
- * This allows the response to be interpreted with meaningful field names.
+ * Observed C6 acknowledgements carry the same payload as adjacent C4 replies.
  */
-using FollowMeResponseData = QueryResponseData;
+using FollowMeResponseData = ExtendedQueryResponseData;
 
 /**
  * @brief LOCK command response data (Server to Client, command 0xCC)
@@ -237,6 +236,39 @@ union ReceiveData {
 
 // Static assertions to ensure struct sizes are correct
 static_assert(sizeof(ReceiveMessageHeader) == 5, "ReceiveMessageHeader must be 5 bytes");
+// One outstanding request at a time. A payload may contain AA or 55,
+// so validate a full candidate before discarding any embedded preamble.
+class ReplyBuffer {
+ public:
+  void reset() { used_ = 0; }
+  size_t size() const { return used_; }
+
+  bool push(uint8_t byte, uint8_t command, NodeId source, ReceiveData &reply) {
+    if (!used_ && byte != static_cast<uint8_t>(ProtocolMarker::PREAMBLE))
+      return false;
+    candidate_.raw[used_++] = byte;
+    if (used_ < RX_MESSAGE_LENGTH)
+      return false;
+    if (candidate_.is_valid() && candidate_.raw[1] == command &&
+        candidate_.message.frame.header.source == source) {
+      reply = candidate_;
+      reset();
+      return true;
+    }
+    size_t start = 1;
+    while (start < used_ && candidate_.raw[start] != static_cast<uint8_t>(ProtocolMarker::PREAMBLE))
+      ++start;
+    used_ -= start;
+    for (size_t i = 0; i < used_; ++i)
+      candidate_.raw[i] = candidate_.raw[start + i];
+    return false;
+  }
+
+ private:
+  ReceiveData candidate_{};
+  size_t used_{0};
+};
+
 static_assert(sizeof(ReceiveMessageFrame) == sizeof(ProtocolMarker) + sizeof(ReceiveMessageHeader), "ReceiveMessageFrame must be preamble + header");
 static_assert(sizeof(QueryResponseData) == RX_MESSAGE_LENGTH - sizeof(ReceiveMessageFrame) - sizeof(MessageFrameEnd), "QueryResponseData size must exclude frame and frame_end");
 static_assert(sizeof(ExtendedQueryResponseData) == RX_MESSAGE_LENGTH - sizeof(ReceiveMessageFrame) - sizeof(MessageFrameEnd), "ExtendedQueryResponseData size must exclude frame and frame_end");
