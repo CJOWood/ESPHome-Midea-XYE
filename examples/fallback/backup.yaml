@@ -3,6 +3,11 @@ esphome:
   includes:
     - follow_backup.h
 
+# The built-in Wi-Fi timer does nothing when a fallback hotspot (ap:) is configured, so the
+# interval below restarts the ESP32 after wifi_restart_ms without Wi-Fi instead.
+substitutions:
+  wifi_restart_ms: "21600000"  # 6 hours
+
 wifi:
   reboot_timeout: 0s
 
@@ -51,7 +56,7 @@ sensor:
     update_interval: 10s
     lambda: |-
       auto &c = follow_backup::controller();
-      return c.candidate ? (millis() - c.received) / 1000.0f : NAN;
+      return c.reports > 0 ? (millis() - c.received) / 1000.0f : NAN;
 
 text_sensor:
   - platform: template
@@ -63,6 +68,11 @@ binary_sensor:
   - platform: template
     id: backup_active
     name: Temperature Fallback Active
+  - platform: template
+    id: probe_mismatch
+    name: Temperature Probe Mismatch
+    device_class: problem
+    entity_category: diagnostic
 
 interval:
   - interval: 5s
@@ -83,4 +93,20 @@ interval:
           if (id(temperature_source).state != source) {
             id(temperature_source).publish_state(source);
             id(backup_active).publish_state(!c.primary);
+          }
+          const bool mismatch = c.mismatch(id(probe_offset).state);
+          if (mismatch && !id(probe_mismatch).state)
+            ESP_LOGW("fallback", "Corrected probe %.1f and house median %.1f disagree",
+                     c.probe + id(probe_offset).state, c.house);
+          id(probe_mismatch).publish_state(mismatch);
+  - interval: 60s
+    then:
+      - lambda: |-
+          static uint32_t last_connected = 0;
+          const uint32_t now = millis();
+          if (wifi::global_wifi_component->is_connected()) {
+            last_connected = now;
+          } else if (now - last_connected >= ${wifi_restart_ms}u) {
+            ESP_LOGE("fallback", "No Wi-Fi for too long; restarting");
+            App.safe_reboot();
           }
