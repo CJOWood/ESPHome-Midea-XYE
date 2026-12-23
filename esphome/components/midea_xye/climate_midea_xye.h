@@ -92,6 +92,12 @@ constexpr uint8_t CAPABILITIES_SWING = static_cast<uint8_t>(xye::Capabilities::S
 /// Applies to both the XYE-bus internal temperature and any external follow_me sensor value.
 constexpr float VISUAL_CURRENT_TEMPERATURE_STEP = 0.01f;
 
+/// Where compressor_aware_action reads the compressor state from.
+enum class CompressorDetection : uint8_t {
+  FLAG,             ///< C0 byte [19] compressor-running flag
+  COIL_TEMPERATURE  ///< Indoor coil (T2A) offset from room temperature (T1)
+};
+
 /// Number of QUERY responses whose reported mode, setpoint and fan are ignored after a SET is
 /// requested. Started when the SET is queued (a reply already in flight must not revert it) and
 /// restarted when the SET is transmitted.
@@ -179,6 +185,7 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   void set_internal_current_temperature_sensor(Sensor *sensor) { this->internal_current_temperature_sensor_ = sensor; }
   void set_use_fahrenheit(bool yesno) { this->use_fahrenheit_ = yesno; }
   void set_compressor_aware_action(bool yesno) { this->compressor_aware_action_ = yesno; }
+  void set_compressor_detection(CompressorDetection detection) { this->compressor_detection_ = detection; }
   /// Opt-in: when true, this->fan_mode is updated from C4 target_fan_speed on every extended
   /// query cycle, reflecting the fan setting on the physical thermostat in Home Assistant.
   void set_sync_fan_mode_from_device(bool yesno) { this->sync_fan_mode_from_device_ = yesno; }
@@ -306,6 +313,8 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   // Opt-in (compressor_aware_action YAML option): when false, get_climate_action is
   // fed compressor_active=true / defrost_active=false to reproduce legacy behaviour.
   bool compressor_aware_action_{false};
+  // Compressor state source for compressor_aware_action (compressor_detection YAML option).
+  CompressorDetection compressor_detection_{CompressorDetection::FLAG};
   // Opt-in (sync_fan_mode_from_device YAML option): when true, fan_mode is updated from C4
   // target_fan_speed (the commanded speed from the physical thermostat).
   bool sync_fan_mode_from_device_{false};

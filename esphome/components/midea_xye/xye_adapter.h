@@ -26,6 +26,11 @@ enum class FanSpeedLevel : uint8_t {
   SPEED_HIGH = 3     ///< High speed
 };
 
+/// Minimum indoor-coil offset from room temperature (T2A vs T1, in °C) taken as proof that the
+/// compressor is delivering heating or cooling. Captured heating at low inverter load holds the
+/// coil only 4-6 °C above T1, and an idle coil settles at or below T1.
+constexpr float COMPRESSOR_ACTIVE_COIL_DELTA_C = 3.0f;
+
 /// @brief Static adapter class that bridges XYE protocol values and ESPHome climate entity types.
 ///        All methods are static and noexcept, performing pure value conversions with no side effects.
 struct XYEAdapter {
@@ -69,6 +74,17 @@ struct XYEAdapter {
   static climate::ClimateAction get_climate_action(climate::ClimateMode mode, FanMode fan_mode,
                                                    OperationMode op_mode, bool compressor_active,
                                                    bool defrost_active) noexcept;
+
+  /// Infers whether the compressor is conditioning the room from the indoor coil temperature,
+  /// for units whose C0 byte [19] flag never leaves 0x00.
+  /// @param op_mode Reported operation mode. HEAT needs a coil warmer than the room; COOL and
+  ///        DRY need a colder one. Any other mode returns false.
+  /// @param room_celsius T1, the room temperature the unit is regulating on.
+  /// @param coil_celsius T2A, the indoor coil temperature.
+  /// @return true when the coil is at least COMPRESSOR_ACTIVE_COIL_DELTA_C past the room
+  ///         temperature. Lags real starts and stops while the coil warms up or cools down.
+  static bool is_compressor_active_from_coil(OperationMode op_mode, float room_celsius,
+                                             float coil_celsius) noexcept;
 
   /// Returns the XYE OperationMode for the given ESPHome ClimateMode.
   static OperationMode get_operation_mode(climate::ClimateMode mode) noexcept;
