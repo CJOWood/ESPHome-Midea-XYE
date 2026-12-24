@@ -31,5 +31,4 @@ climate:
     address: 0x01
     follow_me_sensor: follow_me
     follow_me_interval: 30s
-    follow_me_max_age: 90s
     current_temperature_from_unit: true

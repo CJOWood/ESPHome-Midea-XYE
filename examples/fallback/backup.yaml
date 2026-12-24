@@ -1,13 +1,5 @@
-# Include from the node YAML with packages. Keep these two files together.
-esphome:
-  includes:
-    - follow_backup.h
-
-# The built-in Wi-Fi timer does nothing when a fallback hotspot (ap:) is configured, so the
-# interval below restarts the ESP32 after wifi_restart_ms without Wi-Fi instead.
-substitutions:
-  wifi_restart_ms: "21600000"  # 6 hours
-
+# Include from the node YAML with packages.
+# Follow Me uses the Home Assistant value while it is recent, otherwise the wired probe.
 wifi:
   reboot_timeout: 0s
 
@@ -17,11 +9,10 @@ api:
     - action: temperature_heartbeat
       variables:
         control_temp: float
-        house_temp: float
       then:
-        - lambda: |-
-            follow_backup::controller().heartbeat(millis(), control_temp, house_temp,
-                                                  id(probe_offset).state);
+        - sensor.template.publish:
+            id: ha_temperature
+            state: !lambda return control_temp;
 
 number:
   - platform: template
@@ -36,77 +27,53 @@ number:
     restore_value: true
 
 sensor:
+  # Implausible values are dropped. The timeout publishes NaN when no good value arrives.
+  - platform: template
+    id: ha_temperature
+    internal: true
+    update_interval: never
+    filters:
+      - lambda: |-
+          if (x >= 10 && x <= 35) return x;
+          return {};
+      - timeout: 120s
+    on_value:
+      - component.update: follow_me
   - platform: dallas_temp
     id: backup_probe
     name: ds_temp_1
     update_interval: 60s
+    filters:
+      - lambda: |-
+          if (x >= 10 && x <= 35) return x;
+          return {};
+      - timeout: 150s
     on_value:
-      then:
-        - lambda: follow_backup::controller().sample(millis(), x);
+      - component.update: follow_me
   - platform: template
     id: follow_me
     name: Effective Control Temperature
     unit_of_measurement: "°C"
     accuracy_decimals: 1
     update_interval: never
-  - platform: template
-    name: Temperature Heartbeat Age
-    unit_of_measurement: s
-    entity_category: diagnostic
-    update_interval: 10s
     lambda: |-
-      auto &c = follow_backup::controller();
-      return c.reports > 0 ? (millis() - c.received) / 1000.0f : NAN;
-
-text_sensor:
-  - platform: template
-    id: temperature_source
-    name: Temperature Source
-    update_interval: never
+      if (std::isfinite(id(ha_temperature).state)) return id(ha_temperature).state;
+      return id(backup_probe).state + id(probe_offset).state;
 
 binary_sensor:
   - platform: template
-    id: backup_active
     name: Temperature Fallback Active
-  - platform: template
-    id: probe_mismatch
-    name: Temperature Probe Mismatch
-    device_class: problem
-    entity_category: diagnostic
+    lambda: return !std::isfinite(id(ha_temperature).state);
 
+# The built-in Wi-Fi timer does nothing when a fallback hotspot (ap:) is configured,
+# so restart after 6 hours without Wi-Fi here instead.
 interval:
-  - interval: 5s
-    then:
-      - lambda: |-
-          auto &c = follow_backup::controller();
-          const uint32_t now = millis();
-          const float t = c.read(now, id(probe_offset).state);
-          const char *source = c.primary ? "Home Assistant" :
-                               c.local ? "Mechanical room" : "Follow Me suspended";
-          static uint32_t sent = 0;
-          if (id(temperature_source).state != source || t != id(follow_me).state ||
-              now - sent >= 30000u) {
-            if (std::isfinite(t) || std::isfinite(id(follow_me).state))
-              id(follow_me).publish_state(t);
-            sent = now;
-          }
-          if (id(temperature_source).state != source) {
-            id(temperature_source).publish_state(source);
-            id(backup_active).publish_state(!c.primary);
-          }
-          const bool mismatch = c.mismatch(id(probe_offset).state);
-          if (mismatch && !id(probe_mismatch).state)
-            ESP_LOGW("fallback", "Corrected probe %.1f and house median %.1f disagree",
-                     c.probe + id(probe_offset).state, c.house);
-          id(probe_mismatch).publish_state(mismatch);
   - interval: 60s
     then:
       - lambda: |-
           static uint32_t last_connected = 0;
-          const uint32_t now = millis();
           if (wifi::global_wifi_component->is_connected()) {
-            last_connected = now;
-          } else if (now - last_connected >= ${wifi_restart_ms}u) {
-            ESP_LOGE("fallback", "No Wi-Fi for too long; restarting");
+            last_connected = millis();
+          } else if (millis() - last_connected >= 6 * 60 * 60 * 1000u) {
             App.safe_reboot();
           }

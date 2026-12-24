@@ -75,11 +75,6 @@ jobs:
             -o "${RUNNER_TEMP}/xye_is_valid_tests"
           "${RUNNER_TEMP}/xye_is_valid_tests"
 
-      - name: Test temperature fallback
-        run: |
-          g++ -std=c++17 -Wall -Werror tests/native/test_follow_backup.cpp -o "${RUNNER_TEMP}/fallback"
-          "${RUNNER_TEMP}/fallback"
-
       - name: Lint component sources for warnings
         # Syntax-only check (-fsyntax-only) against the minimal native stubs.
         # Catches lexer/parser/semantic warnings (e.g. greedy \x hex escapes)

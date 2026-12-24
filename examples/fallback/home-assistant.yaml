@@ -37,9 +37,7 @@ automation:
               {% set ns.count = ns.count + 1 %}
             {% endif %}
           {% endfor %}
-          {{ ns.count >= 2 and is_number(states('sensor.heat_pump_control_temperature'))
-             and is_number(states('sensor.average_house_temperature')) }}
+          {{ ns.count >= 2 and is_number(states('sensor.heat_pump_control_temperature')) }}
       - action: esphome.heat_pump_32xye_temperature_heartbeat
         data:
           control_temp: "{{ states('sensor.heat_pump_control_temperature') | float }}"
-          house_temp: "{{ states('sensor.average_house_temperature') | float }}"
