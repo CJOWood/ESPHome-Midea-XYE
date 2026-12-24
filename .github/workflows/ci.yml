@@ -38,6 +38,7 @@ jobs:
           # Compile ESP32 build
           echo "Building for ESP32..."
           esphome compile tests/midea_xye_esp32.yaml
+          esphome compile examples/fallback/node.yaml
 
   native-tests:
     runs-on: ubuntu-latest

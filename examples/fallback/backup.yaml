@@ -1,0 +1,79 @@
+# Include from the node YAML with packages.
+# Follow Me uses the Home Assistant value while it is recent, otherwise the wired probe.
+wifi:
+  reboot_timeout: 0s
+
+api:
+  reboot_timeout: 0s
+  actions:
+    - action: temperature_heartbeat
+      variables:
+        control_temp: float
+      then:
+        - sensor.template.publish:
+            id: ha_temperature
+            state: !lambda return control_temp;
+
+number:
+  - platform: template
+    id: probe_offset
+    name: Mechanical Room Offset
+    unit_of_measurement: "°C"
+    min_value: -3
+    max_value: 3
+    step: 0.1
+    initial_value: -1
+    optimistic: true
+    restore_value: true
+
+sensor:
+  # Implausible values are dropped. The timeout publishes NaN when no good value arrives.
+  - platform: template
+    id: ha_temperature
+    internal: true
+    update_interval: never
+    filters:
+      - lambda: |-
+          if (x >= 10 && x <= 35) return x;
+          return {};
+      - timeout: 120s
+    on_value:
+      - component.update: follow_me
+  - platform: dallas_temp
+    id: backup_probe
+    name: ds_temp_1
+    update_interval: 60s
+    filters:
+      - lambda: |-
+          if (x >= 10 && x <= 35) return x;
+          return {};
+      - timeout: 150s
+    on_value:
+      - component.update: follow_me
+  - platform: template
+    id: follow_me
+    name: Effective Control Temperature
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: |-
+      if (std::isfinite(id(ha_temperature).state)) return id(ha_temperature).state;
+      return id(backup_probe).state + id(probe_offset).state;
+
+binary_sensor:
+  - platform: template
+    name: Temperature Fallback Active
+    lambda: return !std::isfinite(id(ha_temperature).state);
+
+# The built-in Wi-Fi timer does nothing when a fallback hotspot (ap:) is configured,
+# so restart after 6 hours without Wi-Fi here instead.
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          static uint32_t last_connected = 0;
+          if (wifi::global_wifi_component->is_connected()) {
+            last_connected = millis();
+          } else if (millis() - last_connected >= 6 * 60 * 60 * 1000u) {
+            App.safe_reboot();
+          }
