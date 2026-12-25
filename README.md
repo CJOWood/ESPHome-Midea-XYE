@@ -281,7 +281,7 @@ Example debug output:
 > access to the tstat's internal sensor and cannot replicate its logic.  See the
 > [Smart Thermostat](#smart-thermostat) section below for a Home Assistant–level replacement.
 
-- Confirming the unit's real state in a lambda: `id(my_climate).get_unit_status()` returns the mode, defrost and error flags from the last valid reply, and when it arrived. The climate entity itself shows a requested mode before the unit confirms it.
+- Confirming the unit's real state in a lambda: `id(my_climate).get_unit_status()` returns the mode, setpoint, commanded fan speed, defrost and error flags from the unit's last valid replies, when each arrived, and when the last command was actually sent. The climate entity itself shows a requested mode before the unit confirms it.
 
 ### Known Issues
 - Current reading always shows 255

@@ -338,6 +338,8 @@ void ClimateMideaXYE::update() {
     set_pending_ = false;
     setTransmitParams();
     post_set_grace_ = POST_SET_GRACE_CYCLES;
+    this->unit_status_.sent = true;
+    this->unit_status_.sent_at = millis();
     sendRecv(CLIENT_COMMAND_SET);
     return;
   }
@@ -415,13 +417,14 @@ void ClimateMideaXYE::ParseResponse() {
       ClimatePreset preset = ClimatePreset::CLIMATE_PRESET_NONE;
 
       const ClimateMode mode = XYEAdapter::get_climate_mode(qr.operation_mode);
-      const ClimateFanMode fan_mode = XYEAdapter::get_climate_fan_mode(qr.fan_mode);
 
       this->unit_status_.valid = true;
       this->unit_status_.mode = mode;
       this->unit_status_.defrost = XYEAdapter::is_defrost_active(qr.protect_flags.value());
       this->unit_status_.error_flags = qr.error_flags.value();
       this->unit_status_.received_at = millis();
+      if (this->target_temperature_from_c0_)
+        this->store_reported_target_(qr.target_temperature.value);
 
       if (static_cast<uint8_t>(qr.mode_flags) & MODE_FLAG_AUX_HEAT)
         preset = ClimatePreset::CLIMATE_PRESET_BOOST;
@@ -533,6 +536,11 @@ void ClimateMideaXYE::ParseResponse() {
     case Command::QUERY_EXTENDED: {
       bool need_publish = false;
       const auto &exr = rx_data.message.data.extended_query_response;
+      if (!this->target_temperature_from_c0_)
+        this->store_reported_target_(exr.target_temperature.value);
+      this->unit_status_.fan_valid = true;
+      this->unit_status_.fan = XYEAdapter::get_climate_fan_mode(exr.target_fan_speed);
+      this->unit_status_.fan_received_at = millis();
       set_sensor(this->outdoor_sensor_, XYEAdapter::get_temperature(exr.outdoor_temperature.value));
       set_number(this->static_pressure_number_, static_cast<float>(STATIC_PRESSURE_VALUE_MASK & exr.static_pressure));
       // C4 is the default source for target_temperature, covering both unit modes:
@@ -578,6 +586,13 @@ void ClimateMideaXYE::ParseResponse() {
     default:
       break;
   }
+}
+
+void ClimateMideaXYE::store_reported_target_(uint8_t raw) {
+  this->unit_status_.target = XYEAdapter::has_target_temperature(raw)
+                                  ? XYEAdapter::get_target_temperature(raw, this->use_fahrenheit_)
+                                  : NAN;
+  this->unit_status_.target_received_at = millis();
 }
 
 uint8_t ClimateMideaXYE::CalculateSetTime(uint32_t time) {
