@@ -49,6 +49,7 @@ struct House {
   // Climate entity
   uint8_t fan{FAN_AUTO};
   bool queued{false};
+  bool record_found{true};
   int queue_delay{0};  // Seconds a command waits before it is written to the bus
   int waited{0};
   int sent{0};
@@ -68,7 +69,7 @@ struct House {
   void begin() {
     controller = Controller();
     controller.set_low_fan(FAN_LOW);
-    controller.begin(g_flash, FAN_AUTO, 16, 28, in.now, persist);
+    controller.begin(record_found ? &g_flash : nullptr, FAN_AUTO, 16, 28, in.now, persist);
   }
 
   void request() {
@@ -150,7 +151,7 @@ struct House {
 
   void circulate() {
     run(10 * MINUTE + 15);
-    CHECK(controller.active() && unit == Mode::FAN_ONLY && unit_fan == FAN_LOW);
+    CHECK(controller.requested() && unit == Mode::FAN_ONLY && unit_fan == FAN_LOW);
   }
 
   void reboot() {
@@ -180,9 +181,9 @@ void test_entry() {
   h.run(9 * MINUTE);
   CHECK(h.unit == Mode::HEAT);
   h.run(MINUTE + 15);
-  CHECK(h.controller.active() && h.unit == Mode::FAN_ONLY && h.unit_fan == FAN_LOW && h.unit_target == 20);
+  CHECK(h.controller.requested() && h.unit == Mode::FAN_ONLY && h.unit_fan == FAN_LOW && h.unit_target == 20);
   h.run(12 * 60 * MINUTE);
-  CHECK(h.controller.active() && h.sent == 1);
+  CHECK(h.controller.requested() && h.sent == 1);
 }
 
 void test_entry_blocked() {
@@ -238,7 +239,7 @@ void test_returns_to_heat() {
   h.circulate();
   h.in.power = h.in.strips = NAN;
   h.run(MINUTE);
-  CHECK(h.controller.active());
+  CHECK(h.controller.requested());
 }
 
 void test_setpoint_changes() {
@@ -246,7 +247,7 @@ void test_setpoint_changes() {
   h.circulate();
   h.user_target(19);
   h.run(MINUTE);
-  CHECK(h.controller.active() && h.unit == Mode::FAN_ONLY && h.controller.target() == 19);
+  CHECK(h.controller.requested() && h.unit == Mode::FAN_ONLY && h.controller.target() == 19);
   h.user_target(21);  // Equal to the control temperature
   h.run(10);
   CHECK(h.heating(21));
@@ -261,7 +262,7 @@ void test_setpoint_changes() {
   fraction.circulate();
   fraction.user_target(20.5f);
   fraction.run(MINUTE);
-  CHECK(fraction.controller.active() && fraction.controller.target() == 20);
+  CHECK(fraction.controller.requested() && fraction.controller.target() == 20);
 }
 
 void test_user_selects_heat() {
@@ -274,7 +275,7 @@ void test_user_selects_heat() {
   h.run(9 * MINUTE);
   CHECK(h.heating(20));
   h.run(2 * MINUTE);
-  CHECK(h.controller.active());
+  CHECK(h.controller.requested());
 
   House lost;  // The user's own command is dropped
   lost.circulate();
@@ -289,7 +290,7 @@ void test_user_takes_over() {
     House h;
     h.circulate();
     h.user_mode(mode);
-    CHECK(g_flash.phase == Phase::LEAVING && g_flash.mode == mode);
+    CHECK(g_flash.phase == Phase::PENDING && g_flash.mode == mode);
     h.run(10);
     CHECK(g_flash.phase == Phase::NONE);
     h.in.control = 18;
@@ -377,7 +378,7 @@ void test_dropped_commands() {
   House h;
   h.drop = 2;
   h.run(11 * MINUTE);
-  CHECK(h.controller.active() && h.unit == Mode::FAN_ONLY);
+  CHECK(h.controller.requested() && h.unit == Mode::FAN_ONLY);
   h.in.control = 20;
   h.drop = 3;
   h.run(MINUTE);
@@ -403,7 +404,7 @@ void test_lost_communication() {
   h.circulate();
   h.replies = false;
   h.run(3 * MINUTE);
-  CHECK(h.controller.command_fault() && h.controller.owned() && g_flash.phase == Phase::LEAVING);
+  CHECK(h.controller.command_fault() && h.controller.owned() && g_flash.phase == Phase::PENDING);
   h.replies = true;
   h.run(MINUTE + 5);
   CHECK(h.heating(20) && !h.controller.command_fault());
@@ -459,7 +460,7 @@ void test_dropped_takeover() {
   House h;  // Before the unit has accepted Fan Only
   h.drop = 2;
   h.run(10 * MINUTE + 8);
-  CHECK(h.controller.active() && h.unit == Mode::HEAT);
+  CHECK(h.controller.requested() && h.unit == Mode::HEAT);
   h.user_mode(Mode::OFF);
   h.run(MINUTE);
   CHECK(h.unit == Mode::OFF && !h.controller.owned());
@@ -517,15 +518,49 @@ void test_heat_with_wrong_settings() {
   stuck.circulate();
   stuck.in.control = 20;
   stuck.wrong_fan = 1000;
-  stuck.run(3 * MINUTE);
-  CHECK(stuck.unit == Mode::HEAT && stuck.controller.command_fault());
+  stuck.run(3 * MINUTE);  // Stop repeating the command, keep heating and say so
+  CHECK(stuck.unit == Mode::HEAT && stuck.controller.settings_fault() && !stuck.controller.owned());
+  const int sent = stuck.sent;
+  stuck.in.control = 21;
+  stuck.run(30 * MINUTE);
+  CHECK(stuck.sent == sent && stuck.unit == Mode::HEAT && !stuck.controller.command_fault());
+  stuck.reboot();  // Still known after a restart
+  stuck.run(MINUTE);
+  CHECK(stuck.controller.settings_fault() && stuck.sent == sent);
+  stuck.wrong_fan = 0;
+  stuck.controller.resume();
+  stuck.run(10);
+  CHECK(stuck.heating(20) && !stuck.controller.settings_fault());
 
-  House unreported;  // Heat is accepted when the unit never reports the rest
+  House late;  // Readback that arrives later clears the fault by itself
+  late.circulate();
+  late.reports_details = false;
+  late.in.reported_fan_valid = false;
+  late.in.reported_target = NAN;
+  late.in.control = 20;
+  late.run(2 * MINUTE);
+  CHECK(late.unit == Mode::HEAT && late.controller.settings_fault());
+  late.reports_details = true;
+  late.run(10);
+  CHECK(late.heating(20) && !late.controller.settings_fault());
+
+  House accepted;  // Accept what the unit has by choosing the same setpoint
+  accepted.circulate();
+  accepted.user_target(22);
+  accepted.wrong_target = 1000;
+  accepted.run(3 * MINUTE);
+  CHECK(accepted.controller.settings_fault() && accepted.controller.target() == 22);
+  accepted.user_target(20);
+  accepted.run(10);
+  CHECK(!accepted.controller.settings_fault());
+
+  House unreported;  // Heat is accepted when told that the unit never reports the rest
+  unreported.controller.set_require_readback(false);
   unreported.reports_details = false;
   unreported.circulate();
   unreported.in.control = 20;
   unreported.run(2 * MINUTE);
-  CHECK(unreported.unit == Mode::HEAT && !unreported.controller.owned() && !unreported.controller.command_fault());
+  CHECK(unreported.unit == Mode::HEAT && !unreported.controller.owned() && !unreported.controller.settings_fault());
 }
 
 // Replies that arrive while our command is still queued say nothing about it.
@@ -538,6 +573,7 @@ void test_old_reply_before_queued_command() {
   h.unit = Mode::HEAT;  // Already in Heat, but with old settings
   h.unit_target = 18;
   h.unit_fan = FAN_LOW;
+  h.run(4);
   h.user_target(20);
   h.controller.resume();
   h.run(5);
@@ -560,10 +596,10 @@ void test_retry_rechecks_entry() {
     House h;
     h.drop = 1;
     h.run(10 * MINUTE + 5);
-    CHECK(h.controller.active() && h.unit == Mode::HEAT);
+    CHECK(h.controller.requested() && h.unit == Mode::HEAT);
     change(h);
     h.run(MINUTE);
-    CHECK(h.heating(20) && !h.controller.active());
+    CHECK(h.heating(20) && !h.controller.requested());
   };
   aborts([](House &h) { h.in.power = 900; });
   aborts([](House &h) { h.in.power = NAN; });
@@ -600,7 +636,7 @@ void test_few_wrong_reports() {
   }
   h.unit = Mode::FAN_ONLY;
   h.run(5);
-  CHECK(h.controller.active());
+  CHECK(h.controller.requested());
 }
 
 void test_external_setpoint() {
@@ -608,7 +644,7 @@ void test_external_setpoint() {
   h.circulate();
   h.unit_target = 19;
   h.run(MINUTE);
-  CHECK(h.controller.active() && h.controller.target() == 19);
+  CHECK(h.controller.requested() && h.controller.target() == 19);
   h.unit_target = 22;
   h.run(MINUTE);
   CHECK(h.heating(22));
@@ -617,12 +653,12 @@ void test_external_setpoint() {
   ignored.wrong_target = 1;
   ignored.unit_target = 20;
   ignored.run(10 * MINUTE);
-  while (!ignored.controller.active())
+  while (!ignored.controller.requested())
     ignored.run(1);
   ignored.run(3);
   ignored.unit_target = 26;
   ignored.run(1);
-  CHECK(ignored.controller.active());
+  CHECK(ignored.controller.requested());
 }
 
 void test_storage_failure() {
@@ -711,7 +747,177 @@ void test_repeated_restarts() {
     CHECK(h.unit == Mode::HEAT);
   }
   h.run(6 * MINUTE);
+  CHECK(h.controller.requested());
+}
+
+// Someone uses the wall controller before the return to heating is confirmed.
+void test_adjustment_during_recovery() {
+  for (bool fan : {false, true}) {
+    House h;
+    h.circulate();
+    h.in.control = 20;
+    h.wrong_fan = 1;  // Keeps the recovery open
+    h.run(4);
+    CHECK(h.unit == Mode::HEAT && h.controller.pending());
+    if (fan)
+      h.unit_fan = FAN_MEDIUM;
+    else
+      h.unit_target = 19;
+    h.run(5 * MINUTE);
+    CHECK(h.unit == Mode::HEAT && !h.controller.owned() && !h.controller.settings_fault());
+    CHECK(fan ? h.unit_fan == FAN_MEDIUM : h.unit_target == 19);
+    CHECK(h.sent <= 3);
+    h.in.control = 21;
+    h.run(30 * MINUTE);
+    CHECK(h.controller.requested() != fan);  // A manual fan speed blocks circulation
+  }
+
+  House off;  // Also when the unit was off before
+  off.user_mode(Mode::OFF);
+  off.run(10);
+  off.user_mode(Mode::HEAT);
+  off.wrong_fan = 1;
+  off.unit_fan = FAN_LOW;
+  off.run(5);
+  CHECK(off.unit == Mode::HEAT && off.controller.pending());
+  off.unit = Mode::OFF;
+  off.run(5 * MINUTE);
+  CHECK(off.unit == Mode::OFF && !off.controller.owned());
+}
+
+void test_adjustment_after_fault() {
+  House h;
+  h.circulate();
+  h.user_target(22);
+  h.wrong_target = 1000;
+  h.run(3 * MINUTE);
+  CHECK(h.controller.settings_fault());
+  h.in.control = 23;
+  h.run(30 * MINUTE);
+  CHECK(h.controller.settings_fault() && !h.controller.requested());
+  h.unit_target = 18;
+  h.run(20);
+  CHECK(!h.controller.settings_fault() && h.controller.target() == 18);
+}
+
+// Values left by our own earlier commands are not someone else's.
+void test_own_settings_not_adopted() {
+  for (uint32_t offset : {0, 1000}) {  // The next reply carries the mode, or the setpoint and fan
+    House low;  // Heat is needed just after Fan Only + Low was sent
+    low.in.idle_delay += offset;
+    while (low.sent == 0)
+      low.run(1);
+    low.in.control = 20;
+    low.wrong_fan = 1;
+    low.run(MINUTE);
+    CHECK(low.heating(20));
+
+    House twice;
+    twice.circulate();
+    twice.run(offset / 1000);
+    twice.user_target(22);
+    while (twice.unit != Mode::HEAT)
+      twice.run(1);
+    twice.user_target(23);
+    twice.run(1);
+    twice.wrong_target = 1;
+    twice.user_target(24);
+    twice.run(MINUTE);
+    CHECK(twice.heating(24));
+  }
+
+  House restarted;
+  restarted.circulate();
+  restarted.drop = 2;
+  restarted.user_target(22);
+  restarted.run(3);
+  restarted.reboot();
+  restarted.drop = 0;
+  restarted.wrong_target = 1;
+  restarted.run(MINUTE);
+  CHECK(restarted.heating(22));
+
+  House slow;  // The settings get their own attempts once Heat is confirmed
+  slow.circulate();
+  slow.in.control = 20;
+  slow.drop = 3;
+  slow.wrong_fan = 2;
+  slow.run(3 * MINUTE);
+  CHECK(slow.heating(20) && !slow.controller.settings_fault());
+}
+
+void test_missing_record() {
+  House h;
+  h.circulate();
+  h.record_found = false;
+  h.reboot();
+  h.in.control = 21;
+  h.in.home = true;
+  const int sent = h.sent;
+  h.run(2);
+  h.record_found = true;  // The missing record was not replaced by a clean one yet
+  CHECK(g_flash.phase == Phase::CIRCULATING);
+  h.run(30 * MINUTE);
+  CHECK(h.sent == sent && h.controller.storage_fault() && h.unit == Mode::FAN_ONLY);
+  h.user_mode(Mode::HEAT);
+  h.run(10);
+  CHECK(h.unit == Mode::HEAT && !h.controller.storage_fault());
+
+  House fresh;  // First installation
+  fresh.record_found = false;
+  fresh.begin();
+  fresh.circulate();
+  CHECK(!fresh.controller.storage_fault());
+}
+
+// Outside circulation, a lost command is also repeated, across a restart.
+void test_pending_from_idle() {
+  for (Mode from : {Mode::OFF, Mode::COOL}) {
+    House h;
+    h.user_mode(from);
+    h.run(10);
+    h.drop = 1;
+    h.controller.resume();
+    h.run(2);
+    CHECK(h.unit == from && g_flash.phase == Phase::PENDING);
+    h.reboot();
+    h.run(2 * MINUTE);
+    CHECK(h.heating(20));
+  }
+  House h;
+  h.run(10);
+  h.drop = 1;
+  h.user_mode(Mode::OFF);
+  h.run(MINUTE);
+  CHECK(h.unit == Mode::OFF && !h.controller.owned());
+
+  House disabled;  // Turned off, the package leaves commands alone
+  disabled.in.enabled = false;
+  disabled.run(10);
+  disabled.drop = 1;
+  disabled.user_mode(Mode::OFF);
+  disabled.run(MINUTE);
+  CHECK(disabled.unit == Mode::HEAT && disabled.sent == 1 && !disabled.controller.owned());
+}
+
+void test_requested_and_active() {
+  House h;
+  h.drop = 1;
+  while (!h.controller.requested())
+    h.run(1);
+  h.run(10);
+  CHECK(h.controller.requested() && !h.controller.active());
+  h.run(20);
   CHECK(h.controller.active());
+  h.unit_fan = FAN_AUTO;
+  h.run(4);
+  CHECK(h.controller.requested() && !h.controller.active());
+  h.unit_fan = FAN_LOW;
+  h.run(4);
+  h.in.control = 20;
+  h.drop = 1;
+  h.run(5);
+  CHECK(!h.controller.requested() && !h.controller.active() && h.controller.pending());
 }
 
 void test_clock_wrap() {
@@ -755,6 +961,12 @@ int main() {
   test_resume_after_restart();
   test_setpoint_limits();
   test_repeated_restarts();
+  test_adjustment_during_recovery();
+  test_adjustment_after_fault();
+  test_own_settings_not_adopted();
+  test_missing_record();
+  test_pending_from_idle();
+  test_requested_and_active();
   test_clock_wrap();
   std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

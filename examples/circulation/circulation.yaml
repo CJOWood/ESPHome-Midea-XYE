@@ -2,6 +2,9 @@
 # Decisions are in circulation.h. Automatic circulation is off until you turn it on.
 substitutions:
   climate_id: heatpump
+  # Flag a return to Heat as unverified until the unit reports its setpoint and fan speed. Set to
+  # "false" only for units that never report them.
+  require_settings_readback: "true"
 
 esphome:
   includes:
@@ -19,10 +22,11 @@ esphome:
           id(circulation_heating_target).traits.set_max_value(max);
           id(circulation_store) = global_preferences->make_preference<circulation::Saved>(fnv1_hash("circulation"), true);
           circulation::Saved saved;
-          if (!id(circulation_store).load(&saved)) saved = circulation::Saved::initial(climate::CLIMATE_FAN_AUTO);
+          const bool loaded = id(circulation_store).load(&saved);
           circulation::controller.set_low_fan(climate::CLIMATE_FAN_LOW);
+          circulation::controller.set_require_readback(${require_settings_readback});
           circulation::controller.begin(
-              saved, climate::CLIMATE_FAN_AUTO, min, max, millis(), [](const circulation::Saved &state) {
+              loaded ? &saved : nullptr, climate::CLIMATE_FAN_AUTO, min, max, millis(), [](const circulation::Saved &state) {
                 return id(circulation_store).save(&state) && global_preferences->sync();
               });
           id(circulation_started) = true;
@@ -137,7 +141,7 @@ interval:
           call.set_mode(circulate ? climate::CLIMATE_MODE_FAN_ONLY : static_cast<climate::ClimateMode>(controller.mode()));
           call.set_fan_mode(circulate ? climate::CLIMATE_FAN_LOW : static_cast<climate::ClimateFanMode>(controller.fan()));
           if (controller.has_target()) call.set_target_temperature(controller.target());
-          ESP_LOGI("circulation", "%s: %s", circulate ? "Circulating" : "Leaving circulation", controller.last_change());
+          ESP_LOGI("circulation", "%s: %s", circulate ? "Circulating" : "Changing mode", controller.last_change());
           id(circulation_sending) = true;
           call.perform();
           id(circulation_sending) = false;
@@ -206,22 +210,34 @@ binary_sensor:
   - platform: template
     id: circulation_home
     internal: true
+  # Wanted, but the unit may not have confirmed it yet.
+  - platform: template
+    name: Circulation Requested
+    lambda: return circulation::controller.requested();
+  # Confirmed by the unit. Use this one for runtime and energy.
   - platform: template
     name: Circulation Active
     lambda: return circulation::controller.active();
+  - platform: template
+    name: Mode Change Pending
+    lambda: return circulation::controller.pending();
   # Would circulate now if it were enabled. Use this for the monitoring-only phase.
   - platform: template
     name: Circulation Ready
-    lambda: return circulation::controller.eligible() || circulation::controller.active();
+    lambda: return circulation::controller.eligible() || circulation::controller.requested();
   - platform: template
     name: Manual Override
     lambda: |-
-      if (circulation::controller.active()) return false;
+      if (circulation::controller.requested()) return false;
       return circulation::controller.fan_override() || id(${climate_id}).mode != climate::CLIMATE_MODE_HEAT;
   - platform: template
     name: Unit Command Failed
     device_class: problem
     lambda: return circulation::controller.command_fault();
+  - platform: template
+    name: Heating Settings Unverified
+    device_class: problem
+    lambda: return circulation::controller.settings_fault();
   - platform: template
     name: Unit Communication Lost
     device_class: problem

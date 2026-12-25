@@ -55,13 +55,17 @@ automation:
         to: "on"
         id: The heat pump has not confirmed the last mode change. The controller keeps trying.
       - trigger: state
+        entity_id: binary_sensor.heat_pump_32xye_heating_settings_unverified
+        to: "on"
+        id: Heat is on, but the setpoint or fan speed is not confirmed. Check the thermostat.
+      - trigger: state
         entity_id: binary_sensor.heat_pump_32xye_unit_communication_lost
         to: "on"
         id: The heat pump has stopped answering its controller.
       - trigger: state
         entity_id: binary_sensor.heat_pump_32xye_circulation_storage_fault
         to: "on"
-        id: The controller cannot save its recovery state. Circulation is blocked.
+        id: The controller lost or cannot save its recovery state. If the heat pump is in Fan Only, select a mode.
     actions:
       - action: notify.notify  # Change this to your phone, such as notify.mobile_app_my_phone
         data:

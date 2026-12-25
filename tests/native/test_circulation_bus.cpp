@@ -42,6 +42,7 @@ struct Unit : uart::UARTComponent {
   uint8_t mode{OP_MODE_HEAT};
   uint8_t fan{FAN_MODE_AUTO};
   uint8_t target{20};
+  uint8_t fixed_fan{0};  // Reported in C4 instead of the real speed
   bool silent{false};
   int drop_sets{0};
   int sets{0};
@@ -75,7 +76,7 @@ struct Unit : uart::UARTComponent {
       reply[10] = this->target;
     } else {
       reply[16] = this->mode;
-      reply[17] = this->fan;
+      reply[17] = this->fixed_fan != 0 ? this->fixed_fan : this->fan;
       reply[18] = this->target | 0x40;
     }
     reply[30] = 0;
@@ -118,7 +119,7 @@ struct Device {
     this->climate.setup();
     g_flash = circulation::Saved::initial(CLIMATE_FAN_AUTO);
     this->controller.set_low_fan(CLIMATE_FAN_LOW);
-    this->controller.begin(g_flash, CLIMATE_FAN_AUTO, 16, 28, millis(), persist);
+    this->controller.begin(&g_flash, CLIMATE_FAN_AUTO, 16, 28, millis(), persist);
   }
 
   // The same steps as the lambdas in circulation.yaml.
@@ -216,6 +217,11 @@ void test_status_follows_the_unit() {
   d.run(5);
   CHECK(std::isnan(status.target));
 
+  d.unit.fan = 0x07;  // An unknown fan value must not pass for Auto
+  d.run(5);
+  CHECK(!status.fan_valid);
+  d.unit.fan = FAN_MODE_LOW;
+
   // A lost SET shows as a newer reply with the old mode.
   d.unit.target = 20;
   d.unit.drop_sets = 1;
@@ -282,6 +288,18 @@ void test_other_controller() {
   CHECK(d.unit.mode == OP_MODE_OFF && d.unit.sets == sets && !d.controller.owned());
 }
 
+void test_unknown_fan() {
+  Device d;
+  d.circulate();
+  d.unit.fixed_fan = 0x07;
+  d.control = 20;
+  d.run(3 * 60);
+  CHECK(d.unit.mode == OP_MODE_HEAT && d.controller.settings_fault());
+  d.unit.fixed_fan = 0;
+  d.run(5);
+  CHECK(!d.controller.settings_fault());
+}
+
 void test_silence() {
   Device d;
   d.circulate();
@@ -302,6 +320,7 @@ int main() {
   test_follow_me_traffic();
   test_dropped_takeover();
   test_other_controller();
+  test_unknown_fan();
   test_silence();
   std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
