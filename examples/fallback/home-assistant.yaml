@@ -1,0 +1,43 @@
+# Home Assistant package. The timestamp is reset on every Core start.
+input_number:
+  follow_me_ready_after:
+    name: Follow Me report cutoff
+    min: 0
+    max: 4102444800
+    mode: box
+    initial: 0
+
+automation:
+  - alias: Heat pump temperature heartbeat
+    id: xye_temperature_heartbeat
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: boot
+      - trigger: time_pattern
+        seconds: "/30"
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'boot' or states('input_number.follow_me_ready_after') | float(0) == 0 }}"
+        then:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.follow_me_ready_after
+            data:
+              value: "{{ as_timestamp(now()) | int + 120 }}"
+          - stop: Wait for new room reports
+      - condition: template
+        value_template: >-
+          {% set cutoff = [states('input_number.follow_me_ready_after') | float(0),
+                           as_timestamp(now()) - 2700] | max %}
+          {% set ns = namespace(count=0) %}
+          {% for room in expand(state_attr('sensor.average_house_temperature', 'entity_id') or []) %}
+            {% if is_number(room.state) and as_timestamp(room.last_reported) > cutoff %}
+              {% set ns.count = ns.count + 1 %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.count >= 2 and is_number(states('sensor.heat_pump_control_temperature')) }}
+      - action: esphome.heat_pump_32xye_temperature_heartbeat
+        data:
+          control_temp: "{{ states('sensor.heat_pump_control_temperature') | float }}"
