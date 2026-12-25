@@ -472,7 +472,6 @@ async def to_code(config):
     var = await climate.new_climate(config)
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)
-    await climate.register_climate(var, config)
     cg.add(var.set_address(config[CONF_ADDRESS]))
     cg.add(var.set_auto_discover(config[CONF_AUTO_DISCOVER]))
     cg.add(var.set_discovery_after(config[CONF_DISCOVERY_AFTER]))
