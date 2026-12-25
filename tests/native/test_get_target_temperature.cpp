@@ -66,6 +66,17 @@ int main() {
   expect_temp("0x1A -> 26°C (flag clear)",  0x1A, false, 26.0f);
   expect_temp("0x5A -> 26°C (0x40 masked)", 0x5A, false, 26.0f);
 
+  std::printf("\n-- has_target_temperature --\n");
+  g_checks += 2;
+  if (XYEAdapter::has_target_temperature(0xFF)) {
+    g_failures++;
+    std::printf("FAIL: 0xFF is the not-applicable marker, not a setpoint\n");
+  }
+  if (!XYEAdapter::has_target_temperature(0x54)) {
+    g_failures++;
+    std::printf("FAIL: 0x54 (20°C with status flag) is a setpoint\n");
+  }
+
   std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
