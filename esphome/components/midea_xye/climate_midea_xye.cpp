@@ -538,7 +538,7 @@ void ClimateMideaXYE::ParseResponse() {
       const auto &exr = rx_data.message.data.extended_query_response;
       if (!this->target_temperature_from_c0_)
         this->store_reported_target_(exr.target_temperature.value);
-      this->unit_status_.fan_valid = true;
+      this->unit_status_.fan_valid = XYEAdapter::has_target_fan_speed(exr.target_fan_speed);
       this->unit_status_.fan = XYEAdapter::get_climate_fan_mode(exr.target_fan_speed);
       this->unit_status_.fan_received_at = millis();
       set_sensor(this->outdoor_sensor_, XYEAdapter::get_temperature(exr.outdoor_temperature.value));

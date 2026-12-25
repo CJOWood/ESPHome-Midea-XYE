@@ -45,6 +45,10 @@ struct XYEAdapter {
   /// which persists even when the fan is idle — unlike FanMode in C0 which reads 0x00 when stopped.
   static climate::ClimateFanMode get_climate_fan_mode(TargetFanSpeed target) noexcept;
 
+  /// Returns whether the C4 target fan byte is a known encoding. get_climate_fan_mode() shows any
+  /// other value as Auto.
+  static bool has_target_fan_speed(TargetFanSpeed target) noexcept;
+
   /// Returns the monotonic FanSpeedLevel ordinal for the given XYE FanMode byte.
   /// The raw protocol nibble is not ordered by speed; this remaps it for the fan_speed sensor.
   static FanSpeedLevel get_fan_speed_level(FanMode fan_mode) noexcept;

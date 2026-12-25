@@ -150,7 +150,7 @@ struct UnitStatus {
   uint32_t target_received_at{0};
 
   // Commanded fan speed, from C4
-  bool fan_valid{false};
+  bool fan_valid{false};  ///< False when the unit reports an unknown value
   ClimateFanMode fan{ClimateFanMode::CLIMATE_FAN_AUTO};
   uint32_t fan_received_at{0};
 
