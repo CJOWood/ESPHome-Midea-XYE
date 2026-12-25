@@ -132,6 +132,11 @@ Byte    Field               Description
   running, no protections) and C0 bytes 28-29 (`0xE0/0x01`) stayed
   unchanged. This needs validation on more hardware before being treated as
   universal.
+  Counter-example: on another system (C0 byte 27 = `0x14`), byte 19 stayed `0x00`
+  in all C0 replies of a 15-minute capture that included steady heating (T2A
+  4-6 °C above T1, T3 below outdoor temperature) and a defrost. C4
+  `compressor_flags` also stayed `0x00`. Set
+  `compressor_detection: coil_temperature` for units like this.
 
 ### C4 byte 17 (`Target Fan Speed`)
 

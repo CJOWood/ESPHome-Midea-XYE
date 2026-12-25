@@ -216,6 +216,9 @@ climate:
     compressor_aware_action: false  # Optional. Opt-in: derive heating/cooling/idle action
                                     # from the compressor + defrost state. Default false
                                     # (legacy: fan running implies heating/cooling).
+    compressor_detection: flag  # Optional. Compressor state source for compressor_aware_action:
+                                # flag (default) or coil_temperature. Use coil_temperature if
+                                # Compressor Active stays off while the unit is heating.
     sync_fan_mode_from_device: false  # Optional. Opt-in: update the HA fan mode from the
                                       # physical thermostat's commanded speed (C4 packet).
                                       # Default false (HA fan mode only changes on HA commands).

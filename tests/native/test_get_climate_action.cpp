@@ -75,6 +75,16 @@ void expect_level(const char *desc, FanMode fan, FanSpeedLevel expected) {
   }
 }
 
+void expect_coil(const char *desc, OperationMode op, float room, float coil, bool expected) {
+  g_checks++;
+  if (XYEAdapter::is_compressor_active_from_coil(op, room, coil) != expected) {
+    g_failures++;
+    std::printf("FAIL: %s -- expected %s\n", desc, expected ? "active" : "inactive");
+  } else {
+    std::printf("ok:   %s\n", desc);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -122,6 +132,23 @@ int main() {
 
   // OFF is outside the function's contract but must stay benign.
   expect_action("OFF -> IDLE", OFF, FAN_ON, OP_NA, true, false, A_IDLE);
+
+  std::printf("\n-- is_compressor_active_from_coil --\n");
+  // Temperatures marked "captured" come from a unit whose byte-19 flag is always 0x00.
+  const auto AUTO_HEAT = static_cast<OperationMode>(esphome::midea::xye::OP_MODE_AUTO_FLAG |
+                                                   static_cast<uint8_t>(OperationMode::HEAT));
+  expect_coil("HEAT, captured steady heating", OperationMode::HEAT, 21.0f, 26.0f, true);
+  expect_coil("HEAT, captured low-load heating", OperationMode::HEAT, 21.0f, 25.0f, true);
+  expect_coil("HEAT, captured idle coil", OperationMode::HEAT, 21.0f, 19.0f, false);
+  expect_coil("HEAT, captured cold coil after defrost", OperationMode::HEAT, 21.0f, -9.0f, false);
+  expect_coil("HEAT, exactly at the threshold", OperationMode::HEAT, 21.0f, 24.0f, true);
+  expect_coil("HEAT, just below the threshold", OperationMode::HEAT, 21.0f, 23.5f, false);
+  expect_coil("AUTO|HEAT behaves as HEAT", AUTO_HEAT, 21.0f, 26.0f, true);
+  expect_coil("COOL, cold coil", OperationMode::COOL, 24.0f, 12.0f, true);
+  expect_coil("COOL, coil at room temperature", OperationMode::COOL, 24.0f, 23.0f, false);
+  expect_coil("COOL, warm coil", OperationMode::COOL, 24.0f, 30.0f, false);
+  expect_coil("DRY, cold coil", OperationMode::DRY, 24.0f, 14.0f, true);
+  expect_coil("FAN, warm coil", OperationMode::FAN, 21.0f, 30.0f, false);
 
   std::printf("\n-- get_fan_speed_level --\n");
   expect_level("FAN_OFF -> OFF", FanMode::FAN_OFF, FanSpeedLevel::SPEED_OFF);
