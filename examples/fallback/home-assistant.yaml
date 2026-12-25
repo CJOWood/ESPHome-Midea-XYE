@@ -41,3 +41,20 @@ automation:
       - action: esphome.heat_pump_32xye_temperature_heartbeat
         data:
           control_temp: "{{ states('sensor.heat_pump_control_temperature') | float }}"
+
+# Minutes since the second most recent room report. Above 45, Home Assistant stops sending the
+# control temperature and the ESP32 uses its probe. Watch this for a few days before relying on it.
+template:
+  - sensor:
+      - name: Room sensor report age
+        unique_id: xye_room_report_age
+        unit_of_measurement: min
+        state_class: measurement
+        state: >-
+          {% set ns = namespace(ages=[]) %}
+          {% for room in expand(state_attr('sensor.average_house_temperature', 'entity_id') or []) %}
+            {% if is_number(room.state) %}
+              {% set ns.ages = ns.ages + [(as_timestamp(now()) - as_timestamp(room.last_reported)) / 60] %}
+            {% endif %}
+          {% endfor %}
+          {{ (ns.ages | sort)[1] | round(0) if ns.ages | count >= 2 else none }}
