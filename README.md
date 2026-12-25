@@ -131,6 +131,8 @@ The component will automatically:
 
 For a wired backup probe during Home Assistant outages, see the [temperature fallback example](examples/fallback/README.md).
 
+To run the fan on low between heating cycles, see the [circulation example](examples/circulation/README.md).
+
 To check that the unit is really using the value, set `current_temperature_from_unit: true`. The climate entity then shows the unit's own room reading, which echoes the Follow-Me value (rounded to whole degrees) while Follow-Me is active.
 
 

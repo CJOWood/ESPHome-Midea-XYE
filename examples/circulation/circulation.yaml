@@ -1,0 +1,272 @@
+# Low-speed circulation between heating cycles. Include with packages, after the fallback package.
+# Decisions are in circulation.h. Automatic circulation is off until you turn it on.
+substitutions:
+  climate_id: heatpump
+
+esphome:
+  includes:
+    - circulation.h
+  on_boot:
+    # After the climate component and saved switches are set up.
+    priority: -100
+    then:
+      - lambda: |-
+          circulation::Saved saved;
+          id(circulation_store) = global_preferences->make_preference<circulation::Saved>(fnv1_hash("circulation"), true);
+          id(circulation_store).load(&saved);
+          circulation::controller.begin(
+              saved, climate::CLIMATE_FAN_AUTO, millis(), [](const circulation::Saved &state) {
+                return id(circulation_store).save(&state) && global_preferences->sync();
+              });
+          id(circulation_started) = true;
+
+globals:
+  - id: circulation_store
+    type: ESPPreferenceObject
+  - id: circulation_started
+    type: bool
+    initial_value: "false"
+  # True while the controller itself is sending a command, so it is not taken for a user's.
+  - id: circulation_sending
+    type: bool
+    initial_value: "false"
+
+api:
+  actions:
+    - action: circulation_inputs
+      variables:
+        home: bool
+        heat_pump_power: float
+        heat_strip_power: float
+      then:
+        - binary_sensor.template.publish:
+            id: circulation_home
+            state: !lambda return home;
+        - sensor.template.publish:
+            id: circulation_power
+            state: !lambda return heat_pump_power;
+        - sensor.template.publish:
+            id: circulation_strips
+            state: !lambda return heat_strip_power;
+
+climate:
+  - id: !extend ${climate_id}
+    on_control:
+      - lambda: |-
+          if (id(circulation_sending) || !id(circulation_started)) return;
+          auto to_mode = [](climate::ClimateMode mode) {
+            switch (mode) {
+              case climate::CLIMATE_MODE_OFF: return circulation::Mode::OFF;
+              case climate::CLIMATE_MODE_HEAT: return circulation::Mode::HEAT;
+              case climate::CLIMATE_MODE_FAN_ONLY: return circulation::Mode::FAN_ONLY;
+              default: return circulation::Mode::OTHER;
+            }
+          };
+          circulation::UserCall call;
+          if (x.get_mode().has_value()) {
+            call.has_mode = true;
+            call.mode = to_mode(*x.get_mode());
+          }
+          if (x.get_fan_mode().has_value()) {
+            call.has_fan = true;
+            call.fan = *x.get_fan_mode();
+          }
+          if (x.get_target_temperature().has_value()) {
+            call.has_target = true;
+            call.target = *x.get_target_temperature();
+          }
+          auto &controller = circulation::controller;
+          auto adjust = controller.on_user_call(call, id(circulation_enabled).state,
+                                                to_mode(id(${climate_id}).mode), millis());
+          if (adjust.heat) x.set_mode(climate::CLIMATE_MODE_HEAT);
+          if (adjust.fan_auto) x.set_fan_mode(climate::CLIMATE_FAN_AUTO);
+          if (adjust.target && circulation::valid_target(controller.target()))
+            x.set_target_temperature(controller.target());
+
+script:
+  - id: circulation_send
+    parameters:
+      command: int
+    then:
+      - lambda: |-
+          auto &controller = circulation::controller;
+          auto *unit = id(${climate_id});
+          const auto wanted = static_cast<circulation::Command>(command);
+          if (wanted == circulation::Command::NONE) return;
+          if (wanted == circulation::Command::RELEASED) {
+            unit->fan_mode = climate::CLIMATE_FAN_AUTO;
+            unit->publish_state();
+            return;
+          }
+          const bool heat = wanted == circulation::Command::HEAT;
+          auto call = unit->make_call();
+          call.set_mode(heat ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_FAN_ONLY);
+          call.set_fan_mode(heat ? static_cast<climate::ClimateFanMode>(controller.restore_fan())
+                                 : climate::CLIMATE_FAN_LOW);
+          if (circulation::valid_target(controller.target()))
+            call.set_target_temperature(controller.target());
+          ESP_LOGI("circulation", "%s: %s", heat ? "Restoring heat" : "Circulating", controller.last_change());
+          id(circulation_sending) = true;
+          call.perform();
+          id(circulation_sending) = false;
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (!id(circulation_started)) return;
+          auto to_mode = [](climate::ClimateMode mode) {
+            switch (mode) {
+              case climate::CLIMATE_MODE_OFF: return circulation::Mode::OFF;
+              case climate::CLIMATE_MODE_HEAT: return circulation::Mode::HEAT;
+              case climate::CLIMATE_MODE_FAN_ONLY: return circulation::Mode::FAN_ONLY;
+              default: return circulation::Mode::OTHER;
+            }
+          };
+          auto *unit = id(${climate_id});
+          const auto traits = unit->get_traits();
+          const auto &status = unit->get_unit_status();
+          circulation::Inputs in;
+          in.now = millis();
+          in.enabled = id(circulation_enabled).state;
+          in.modes_supported = traits.supports_mode(climate::CLIMATE_MODE_HEAT) &&
+                               traits.supports_mode(climate::CLIMATE_MODE_FAN_ONLY);
+          in.home = id(circulation_home).has_state() && id(circulation_home).state &&
+                    std::isfinite(id(circulation_power).state);
+          in.control = id(ha_temperature).state;
+          in.power = id(circulation_power).state;
+          in.strips = id(circulation_strips).state;
+          in.idle_delay = static_cast<uint32_t>(id(circulation_idle_delay).state) * 60000;
+          in.climate_mode = to_mode(unit->mode);
+          in.fan_auto = unit->fan_mode.value_or(climate::CLIMATE_FAN_AUTO) == climate::CLIMATE_FAN_AUTO;
+          in.climate_target = unit->target_temperature;
+          in.reported = status.valid;
+          in.reported_at = status.received_at;
+          in.reported_mode = to_mode(status.mode);
+          in.defrost = status.defrost;
+          in.fault = status.error_flags != 0;
+          id(circulation_send).execute(static_cast<int>(circulation::controller.step(in)));
+
+switch:
+  - platform: template
+    id: circulation_enabled
+    name: Automatic Circulation
+    icon: mdi:fan-auto
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+button:
+  - platform: template
+    name: Resume Heating and Circulation
+    icon: mdi:play-circle-outline
+    on_press:
+      - lambda: id(circulation_send).execute(static_cast<int>(circulation::controller.resume(millis())));
+
+number:
+  - platform: template
+    id: circulation_idle_delay
+    name: Circulation Idle Delay
+    entity_category: config
+    unit_of_measurement: min
+    min_value: 5
+    max_value: 60
+    step: 1
+    initial_value: 10
+    optimistic: true
+    restore_value: true
+  # Stays adjustable while the thermostat shows Fan Only.
+  - platform: template
+    id: circulation_heating_target
+    name: Heating Target
+    unit_of_measurement: "°C"
+    device_class: temperature
+    min_value: 17
+    max_value: 30
+    step: 1
+    update_interval: 5s
+    lambda: |-
+      const float target = circulation::controller.target();
+      if (!circulation::valid_target(target)) return {};
+      return target;
+    set_action:
+      - climate.control:
+          id: ${climate_id}
+          target_temperature: !lambda return x;
+
+sensor:
+  - platform: template
+    id: circulation_power
+    internal: true
+    update_interval: never
+    filters:
+      - timeout: 120s
+  - platform: template
+    id: circulation_strips
+    internal: true
+    update_interval: never
+    filters:
+      - timeout: 120s
+
+binary_sensor:
+  - platform: template
+    id: circulation_home
+    internal: true
+  - platform: template
+    name: Circulation Active
+    lambda: return circulation::controller.active();
+  # Would circulate now if it were enabled. Use this for the monitoring-only phase.
+  - platform: template
+    name: Circulation Ready
+    lambda: return circulation::controller.eligible() || circulation::controller.active();
+  - platform: template
+    name: Manual Override
+    lambda: |-
+      if (circulation::controller.owned()) return false;
+      return circulation::controller.fan_override() || id(${climate_id}).mode != climate::CLIMATE_MODE_HEAT;
+  - platform: template
+    name: Heating Restore Failed
+    device_class: problem
+    lambda: return circulation::controller.restore_fault();
+
+text_sensor:
+  - platform: template
+    name: Requested Mode
+    update_interval: 5s
+    lambda: |-
+      const auto mode = circulation::controller.owned() ? climate::CLIMATE_MODE_HEAT : id(${climate_id}).mode;
+      return std::string(LOG_STR_ARG(climate::climate_mode_to_string(mode)));
+    filters:
+      - lambda: |-
+          static std::string last;
+          if (x == last) return {};
+          return last = x;
+  - platform: template
+    name: Actual Mode
+    update_interval: 5s
+    lambda: |-
+      const auto &status = id(${climate_id}).get_unit_status();
+      if (!status.valid || millis() - status.received_at >= circulation::REPLY_MAX_AGE_MS) return std::string("UNKNOWN");
+      return std::string(LOG_STR_ARG(climate::climate_mode_to_string(status.mode)));
+    filters:
+      - lambda: |-
+          static std::string last;
+          if (x == last) return {};
+          return last = x;
+  - platform: template
+    name: Circulation Status
+    update_interval: 5s
+    lambda: return std::string(circulation::controller.reason());
+    filters:
+      - lambda: |-
+          static std::string last;
+          if (x == last) return {};
+          return last = x;
+  - platform: template
+    name: Circulation Last Change
+    update_interval: 5s
+    lambda: return std::string(circulation::controller.last_change());
+    filters:
+      - lambda: |-
+          static std::string last;
+          if (x == last) return {};
+          return last = x;

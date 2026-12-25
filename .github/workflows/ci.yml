@@ -39,6 +39,7 @@ jobs:
           echo "Building for ESP32..."
           esphome compile tests/midea_xye_esp32.yaml
           esphome compile examples/fallback/node.yaml
+          esphome compile examples/circulation/node.yaml
 
   native-tests:
     runs-on: ubuntu-latest
@@ -74,6 +75,11 @@ jobs:
             esphome/components/midea_xye/xye_adapter.cpp \
             -o "${RUNNER_TEMP}/xye_is_valid_tests"
           "${RUNNER_TEMP}/xye_is_valid_tests"
+
+          g++ -std=c++17 -Wall -Werror -Iexamples/circulation \
+            tests/native/test_circulation.cpp \
+            -o "${RUNNER_TEMP}/circulation_tests"
+          "${RUNNER_TEMP}/circulation_tests"
 
       - name: Lint component sources for warnings
         # Syntax-only check (-fsyntax-only) against the minimal native stubs.

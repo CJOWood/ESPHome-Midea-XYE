@@ -1,0 +1,39 @@
+# Build fixture for CI. See README.md for how to add the packages to a real node.
+esphome:
+  name: heat-pump-circulation
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+packages:
+  backup: !include ../fallback/backup.yaml
+  circulation: !include circulation.yaml
+external_components:
+  - source:
+      type: local
+      path: ../../esphome/components
+    components: [midea_xye]
+wifi:
+  ssid: placeholder_ssid
+  password: placeholder_password
+  min_auth_mode: WPA2
+logger:
+  baud_rate: 0
+one_wire:
+  - platform: gpio
+    pin: GPIO14
+uart:
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 4800
+climate:
+  - platform: midea_xye
+    id: heatpump
+    name: Heat Pump
+    address: 0x01
+    supported_modes: [HEAT, COOL, DRY, FAN_ONLY]
+    follow_me_sensor: follow_me
+    follow_me_interval: 30s
+    current_temperature_from_unit: true
+    compressor_aware_action: true
+    compressor_detection: coil_temperature

@@ -1,0 +1,46 @@
+# Home Assistant package. Check every entity ID against your installation.
+automation:
+  # Power readings that are missing or older than two minutes are sent as -1, which blocks
+  # circulation from starting. If these updates stop, the ESP32 returns to heating.
+  - alias: Heat pump circulation inputs
+    id: xye_circulation_inputs
+    triggers:
+      - trigger: time_pattern
+        seconds: "/30"
+    variables:
+      outdoor: sensor.electrical_panel_heat_pump_power
+      strips: sensor.electrical_panel_heat_strip_power
+    actions:
+      - action: esphome.heat_pump_32xye_circulation_inputs
+        data:
+          # Number of people home. Replace this if you track presence another way.
+          home: "{{ states('zone.home') | int(0) > 0 }}"
+          heat_pump_power: >-
+            {{ states(outdoor) | float(-1)
+               if has_value(outdoor) and as_timestamp(now()) - as_timestamp(states[outdoor].last_reported) < 120
+               else -1 }}
+          heat_strip_power: "{{ states(strips) | float(-1) if has_value(strips) else -1 }}"
+
+  # The ESP32 cannot restore heating if it has failed, so these alerts do not depend on it.
+  - alias: Heat pump heating at risk
+    id: xye_heating_at_risk
+    triggers:
+      - trigger: state
+        entity_id: climate.heat_pump_32xye_heatpump
+        to: unavailable
+        for: "00:05:00"
+        id: The heat pump controller is offline. If it was circulating, the house is not being heated.
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_32xye_heating_restore_failed
+        to: "on"
+        id: The heat pump has not confirmed the return to heating.
+      - trigger: numeric_state
+        entity_id: sensor.average_house_temperature
+        below: 18
+        for: "00:10:00"
+        id: The house is below 18 °C.
+    actions:
+      - action: notify.notify
+        data:
+          title: Check the heating
+          message: "{{ trigger.id }}"
