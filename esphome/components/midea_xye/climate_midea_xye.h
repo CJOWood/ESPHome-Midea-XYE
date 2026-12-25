@@ -135,6 +135,16 @@ class Constants {
   static const char *const TURBO;
 };
 
+/// What the unit itself said in its last valid C0 (QUERY) reply. Unlike the climate state, this is
+/// never set optimistically by a command, so automations can use it to confirm a change.
+struct UnitStatus {
+  bool valid{false};  ///< False until the first valid reply after boot
+  ClimateMode mode{ClimateMode::CLIMATE_MODE_OFF};
+  bool defrost{false};
+  uint16_t error_flags{0};
+  uint32_t received_at{0};  ///< millis() when the reply was parsed
+};
+
 class ClimateMideaXYE : public PollingComponent, public climate::Climate, public StaticPressureInterface {
  public:
   ClimateMideaXYE() : PollingComponent(1000), tx_data(Command::QUERY) { this->response_timeout = 100; }
@@ -207,6 +217,8 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
     number->set_parent(this);
   }
   void set_static_pressure(uint8_t value) override;
+  /// Last confirmed state of the unit, for use in lambdas.
+  const UnitStatus &get_unit_status() const { return this->unit_status_; }
   void update() override;
   void setup() override;
   void loop() override {}
@@ -350,6 +362,7 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   StaticPressureNumber *static_pressure_number_{nullptr};
   ClimateMode last_on_mode_;
   float internal_temperature_{NAN};
+  UnitStatus unit_status_;
 
   void ParseResponse();
   uint8_t CalculateSetTime(uint32_t time);

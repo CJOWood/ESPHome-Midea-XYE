@@ -417,6 +417,12 @@ void ClimateMideaXYE::ParseResponse() {
       const ClimateMode mode = XYEAdapter::get_climate_mode(qr.operation_mode);
       const ClimateFanMode fan_mode = XYEAdapter::get_climate_fan_mode(qr.fan_mode);
 
+      this->unit_status_.valid = true;
+      this->unit_status_.mode = mode;
+      this->unit_status_.defrost = XYEAdapter::is_defrost_active(qr.protect_flags.value());
+      this->unit_status_.error_flags = qr.error_flags.value();
+      this->unit_status_.received_at = millis();
+
       if (static_cast<uint8_t>(qr.mode_flags) & MODE_FLAG_AUX_HEAT)
         preset = ClimatePreset::CLIMATE_PRESET_BOOST;
       else if (static_cast<uint8_t>(qr.mode_flags) & MODE_FLAG_ECO)
