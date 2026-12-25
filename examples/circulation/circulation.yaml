@@ -11,11 +11,18 @@ esphome:
     priority: -100
     then:
       - lambda: |-
-          circulation::Saved saved;
+          // Setpoint limits come from the climate entry (visual: min_temperature / max_temperature).
+          const auto traits = id(${climate_id}).get_traits();
+          const float min = traits.get_visual_min_temperature();
+          const float max = traits.get_visual_max_temperature();
+          id(circulation_heating_target).traits.set_min_value(min);
+          id(circulation_heating_target).traits.set_max_value(max);
           id(circulation_store) = global_preferences->make_preference<circulation::Saved>(fnv1_hash("circulation"), true);
-          id(circulation_store).load(&saved);
+          circulation::Saved saved;
+          if (!id(circulation_store).load(&saved)) saved = circulation::Saved::initial(climate::CLIMATE_FAN_AUTO);
+          circulation::controller.set_low_fan(climate::CLIMATE_FAN_LOW);
           circulation::controller.begin(
-              saved, climate::CLIMATE_FAN_AUTO, millis(), [](const circulation::Saved &state) {
+              saved, climate::CLIMATE_FAN_AUTO, min, max, millis(), [](const circulation::Saved &state) {
                 return id(circulation_store).save(&state) && global_preferences->sync();
               });
           id(circulation_started) = true;
@@ -54,18 +61,10 @@ climate:
     on_control:
       - lambda: |-
           if (id(circulation_sending) || !id(circulation_started)) return;
-          auto to_mode = [](climate::ClimateMode mode) {
-            switch (mode) {
-              case climate::CLIMATE_MODE_OFF: return circulation::Mode::OFF;
-              case climate::CLIMATE_MODE_HEAT: return circulation::Mode::HEAT;
-              case climate::CLIMATE_MODE_FAN_ONLY: return circulation::Mode::FAN_ONLY;
-              default: return circulation::Mode::OTHER;
-            }
-          };
           circulation::UserCall call;
           if (x.get_mode().has_value()) {
             call.has_mode = true;
-            call.mode = to_mode(*x.get_mode());
+            call.mode = static_cast<circulation::Mode>(*x.get_mode());
           }
           if (x.get_fan_mode().has_value()) {
             call.has_fan = true;
@@ -75,54 +74,27 @@ climate:
             call.has_target = true;
             call.target = *x.get_target_temperature();
           }
-          auto &controller = circulation::controller;
-          auto adjust = controller.on_user_call(call, id(circulation_enabled).state,
-                                                to_mode(id(${climate_id}).mode), millis());
-          if (adjust.heat) x.set_mode(climate::CLIMATE_MODE_HEAT);
-          if (adjust.fan_auto) x.set_fan_mode(climate::CLIMATE_FAN_AUTO);
-          if (adjust.target && circulation::valid_target(controller.target()))
-            x.set_target_temperature(controller.target());
-
-script:
-  - id: circulation_send
-    parameters:
-      command: int
-    then:
-      - lambda: |-
-          auto &controller = circulation::controller;
-          auto *unit = id(${climate_id});
-          const auto wanted = static_cast<circulation::Command>(command);
-          if (wanted == circulation::Command::NONE) return;
-          if (wanted == circulation::Command::RELEASED) {
-            unit->fan_mode = climate::CLIMATE_FAN_AUTO;
-            unit->publish_state();
-            return;
-          }
-          const bool heat = wanted == circulation::Command::HEAT;
-          auto call = unit->make_call();
-          call.set_mode(heat ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_FAN_ONLY);
-          call.set_fan_mode(heat ? static_cast<climate::ClimateFanMode>(controller.restore_fan())
-                                 : climate::CLIMATE_FAN_LOW);
-          if (circulation::valid_target(controller.target()))
-            call.set_target_temperature(controller.target());
-          ESP_LOGI("circulation", "%s: %s", heat ? "Restoring heat" : "Circulating", controller.last_change());
-          id(circulation_sending) = true;
-          call.perform();
-          id(circulation_sending) = false;
+          const auto &controller = circulation::controller;
+          const auto adjust = circulation::controller.on_user_call(call, millis());
+          if (adjust.mode) x.set_mode(static_cast<climate::ClimateMode>(controller.mode()));
+          if (adjust.fan) x.set_fan_mode(static_cast<climate::ClimateFanMode>(controller.fan()));
+          if (adjust.target) x.set_target_temperature(controller.target());
 
 interval:
   - interval: 1s
     then:
       - lambda: |-
+          using circulation::Command;
+          using circulation::Mode;
+          static_assert(static_cast<uint8_t>(Mode::OFF) == climate::CLIMATE_MODE_OFF &&
+                        static_cast<uint8_t>(Mode::HEAT_COOL) == climate::CLIMATE_MODE_HEAT_COOL &&
+                        static_cast<uint8_t>(Mode::COOL) == climate::CLIMATE_MODE_COOL &&
+                        static_cast<uint8_t>(Mode::HEAT) == climate::CLIMATE_MODE_HEAT &&
+                        static_cast<uint8_t>(Mode::FAN_ONLY) == climate::CLIMATE_MODE_FAN_ONLY &&
+                        static_cast<uint8_t>(Mode::DRY) == climate::CLIMATE_MODE_DRY &&
+                        static_cast<uint8_t>(Mode::AUTO) == climate::CLIMATE_MODE_AUTO);
           if (!id(circulation_started)) return;
-          auto to_mode = [](climate::ClimateMode mode) {
-            switch (mode) {
-              case climate::CLIMATE_MODE_OFF: return circulation::Mode::OFF;
-              case climate::CLIMATE_MODE_HEAT: return circulation::Mode::HEAT;
-              case climate::CLIMATE_MODE_FAN_ONLY: return circulation::Mode::FAN_ONLY;
-              default: return circulation::Mode::OTHER;
-            }
-          };
+          auto &controller = circulation::controller;
           auto *unit = id(${climate_id});
           const auto traits = unit->get_traits();
           const auto &status = unit->get_unit_status();
@@ -136,16 +108,39 @@ interval:
           in.control = id(ha_temperature).state;
           in.power = id(circulation_power).state;
           in.strips = id(circulation_strips).state;
-          in.idle_delay = static_cast<uint32_t>(id(circulation_idle_delay).state) * 60000;
-          in.climate_mode = to_mode(unit->mode);
+          in.idle_delay = static_cast<uint32_t>(id(circulation_idle_delay).state * 60000);
+          in.climate_mode = static_cast<Mode>(unit->mode);
           in.fan_auto = unit->fan_mode.value_or(climate::CLIMATE_FAN_AUTO) == climate::CLIMATE_FAN_AUTO;
           in.climate_target = unit->target_temperature;
           in.reported = status.valid;
           in.reported_at = status.received_at;
-          in.reported_mode = to_mode(status.mode);
+          in.reported_mode = static_cast<Mode>(status.mode);
+          in.reported_target = status.target;
+          in.reported_target_at = status.target_received_at;
+          in.reported_fan_valid = status.fan_valid;
+          in.reported_fan = status.fan;
+          in.reported_fan_at = status.fan_received_at;
           in.defrost = status.defrost;
           in.fault = status.error_flags != 0;
-          id(circulation_send).execute(static_cast<int>(circulation::controller.step(in)));
+          in.sent = status.sent;
+          in.sent_at = status.sent_at;
+
+          const Command command = controller.step(in);
+          if (command == Command::NONE) return;
+          if (command == Command::RELEASED) {
+            unit->fan_mode = climate::CLIMATE_FAN_AUTO;
+            unit->publish_state();
+            return;
+          }
+          const bool circulate = command == Command::CIRCULATE;
+          auto call = unit->make_call();
+          call.set_mode(circulate ? climate::CLIMATE_MODE_FAN_ONLY : static_cast<climate::ClimateMode>(controller.mode()));
+          call.set_fan_mode(circulate ? climate::CLIMATE_FAN_LOW : static_cast<climate::ClimateFanMode>(controller.fan()));
+          if (controller.has_target()) call.set_target_temperature(controller.target());
+          ESP_LOGI("circulation", "%s: %s", circulate ? "Circulating" : "Leaving circulation", controller.last_change());
+          id(circulation_sending) = true;
+          call.perform();
+          id(circulation_sending) = false;
 
 switch:
   - platform: template
@@ -160,7 +155,7 @@ button:
     name: Resume Heating and Circulation
     icon: mdi:play-circle-outline
     on_press:
-      - lambda: id(circulation_send).execute(static_cast<int>(circulation::controller.resume(millis())));
+      - lambda: circulation::controller.resume();
 
 number:
   - platform: template
@@ -174,7 +169,8 @@ number:
     initial_value: 10
     optimistic: true
     restore_value: true
-  # Stays adjustable while the thermostat shows Fan Only.
+  # Stays adjustable while the thermostat shows Fan Only. The limits are replaced at boot by the
+  # climate entry's own.
   - platform: template
     id: circulation_heating_target
     name: Heating Target
@@ -185,9 +181,8 @@ number:
     step: 1
     update_interval: 5s
     lambda: |-
-      const float target = circulation::controller.target();
-      if (!circulation::valid_target(target)) return {};
-      return target;
+      if (!circulation::controller.has_target()) return {};
+      return circulation::controller.target();
     set_action:
       - climate.control:
           id: ${climate_id}
@@ -221,19 +216,29 @@ binary_sensor:
   - platform: template
     name: Manual Override
     lambda: |-
-      if (circulation::controller.owned()) return false;
+      if (circulation::controller.active()) return false;
       return circulation::controller.fan_override() || id(${climate_id}).mode != climate::CLIMATE_MODE_HEAT;
   - platform: template
-    name: Heating Restore Failed
+    name: Unit Command Failed
     device_class: problem
-    lambda: return circulation::controller.restore_fault();
+    lambda: return circulation::controller.command_fault();
+  - platform: template
+    name: Unit Communication Lost
+    device_class: problem
+    lambda: return circulation::controller.communication_fault();
+  - platform: template
+    name: Circulation Storage Fault
+    device_class: problem
+    lambda: return circulation::controller.storage_fault();
 
 text_sensor:
   - platform: template
     name: Requested Mode
     update_interval: 5s
     lambda: |-
-      const auto mode = circulation::controller.owned() ? climate::CLIMATE_MODE_HEAT : id(${climate_id}).mode;
+      const auto mode = circulation::controller.owned()
+                            ? static_cast<climate::ClimateMode>(circulation::controller.mode())
+                            : id(${climate_id}).mode;
       return std::string(LOG_STR_ARG(climate::climate_mode_to_string(mode)));
     filters:
       - lambda: |-

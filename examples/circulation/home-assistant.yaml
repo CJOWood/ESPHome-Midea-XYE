@@ -1,15 +1,24 @@
-# Home Assistant package. Check every entity ID against your installation.
+# Home Assistant package. Check every entity ID against your installation, and send the alerts to a
+# phone: notify.notify may go somewhere nobody looks.
 automation:
   # Power readings that are missing or older than two minutes are sent as -1, which blocks
   # circulation from starting. If these updates stop, the ESP32 returns to heating.
   - alias: Heat pump circulation inputs
     id: xye_circulation_inputs
+    mode: queued
     triggers:
       - trigger: time_pattern
         seconds: "/30"
+      # A compressor or heat strip start must not wait for the next update.
+      - trigger: numeric_state
+        entity_id: sensor.electrical_panel_heat_pump_power
+        above: 99
+      - trigger: numeric_state
+        entity_id: sensor.electrical_panel_total_heat_strip_power
+        above: 9
     variables:
       outdoor: sensor.electrical_panel_heat_pump_power
-      strips: sensor.electrical_panel_heat_strip_power
+      strips: sensor.electrical_panel_total_heat_strip_power
     actions:
       - action: esphome.heat_pump_32xye_circulation_inputs
         data:
@@ -19,28 +28,64 @@ automation:
             {{ states(outdoor) | float(-1)
                if has_value(outdoor) and as_timestamp(now()) - as_timestamp(states[outdoor].last_reported) < 120
                else -1 }}
-          heat_strip_power: "{{ states(strips) | float(-1) if has_value(strips) else -1 }}"
+          heat_strip_power: >-
+            {{ states(strips) | float(-1)
+               if has_value(strips) and as_timestamp(now()) - as_timestamp(states[strips].last_reported) < 120
+               else -1 }}
 
-  # The ESP32 cannot restore heating if it has failed, so these alerts do not depend on it.
+  # The ESP32 cannot restore heating if it has failed, so the first three do not rely on it.
   - alias: Heat pump heating at risk
     id: xye_heating_at_risk
+    mode: queued
     triggers:
       - trigger: state
-        entity_id: climate.heat_pump_32xye_heatpump
-        to: unavailable
-        for: "00:05:00"
+        entity_id: binary_sensor.heat_pump_controller_offline
+        to: "on"
         id: The heat pump controller is offline. If it was circulating, the house is not being heated.
       - trigger: state
-        entity_id: binary_sensor.heat_pump_32xye_heating_restore_failed
+        entity_id: binary_sensor.house_too_cold
         to: "on"
-        id: The heat pump has not confirmed the return to heating.
-      - trigger: numeric_state
-        entity_id: sensor.average_house_temperature
-        below: 18
-        for: "00:10:00"
         id: The house is below 18 °C.
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_not_heating
+        to: "on"
+        id: The house needs heat, but the heat pump is in Fan Only.
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_32xye_unit_command_failed
+        to: "on"
+        id: The heat pump has not confirmed the last mode change. The controller keeps trying.
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_32xye_unit_communication_lost
+        to: "on"
+        id: The heat pump has stopped answering its controller.
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_32xye_circulation_storage_fault
+        to: "on"
+        id: The controller cannot save its recovery state. Circulation is blocked.
     actions:
-      - action: notify.notify
+      - action: notify.notify  # Change this to your phone, such as notify.mobile_app_my_phone
         data:
           title: Check the heating
           message: "{{ trigger.id }}"
+
+# These start counting again after a Home Assistant restart, so an existing problem still alerts.
+template:
+  - binary_sensor:
+      - name: Heat pump controller offline
+        unique_id: xye_controller_offline
+        device_class: problem
+        delay_on: "00:05:00"
+        state: "{{ not has_value('climate.heat_pump_32xye_heatpump') }}"
+      - name: House too cold
+        unique_id: xye_house_too_cold
+        device_class: problem
+        delay_on: "00:10:00"
+        state: "{{ states('sensor.average_house_temperature') | float(99) < 18 }}"
+      - name: Heat pump not heating
+        unique_id: xye_not_heating
+        device_class: problem
+        delay_on: "00:15:00"
+        state: >-
+          {{ is_state('climate.heat_pump_32xye_heatpump', 'fan_only')
+             and states('sensor.heat_pump_control_temperature') | float(99)
+                 <= states('number.heat_pump_32xye_heating_target') | float(0) }}

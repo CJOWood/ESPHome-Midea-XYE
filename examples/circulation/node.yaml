@@ -37,3 +37,6 @@ climate:
     current_temperature_from_unit: true
     compressor_aware_action: true
     compressor_detection: coil_temperature
+    visual:
+      min_temperature: 16
+      max_temperature: 28
