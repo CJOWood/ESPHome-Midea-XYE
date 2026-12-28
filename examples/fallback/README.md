@@ -23,7 +23,7 @@ climate:
 
 ## Behaviour and checks
 
-- HA sends the control temperature every 30 seconds. At least two rooms must have reported within 45 minutes and after the first two minutes of HA startup. HA report timestamps cannot prove the original sample time if a gateway replays cached values.
+- HA sends the control temperature every 30 seconds. At least two rooms must have reported within 45 minutes and after the first two minutes of HA startup. Enable the "Last seen" entity of each Zigbee2MQTT room sensor, or a steady temperature counts as a missing report. HA report timestamps cannot prove the original sample time if a gateway replays cached values.
 - The ESP32 uses the HA value while it is less than 120 seconds old. Otherwise, and on boot, it uses the wired probe plus the offset. It returns to HA on the first valid report.
 - Values outside 10–35°C are ignored. If HA is missing and the probe has no valid sample for 150 seconds, Follow Me is suspended. Confirm the equipment's internal sensor takeover and delay on site.
 - On the probe, the value sent is a whole degree. It changes only when the reading is at least 0.75°C away from it, which gives a 0.5°C dead band. There is no other smoothing.
