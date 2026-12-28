@@ -17,6 +17,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cassert>
+#include <type_traits>
 #include <cstring>
 
 #include "xye_recv.h"
@@ -56,7 +58,49 @@ ReceiveData from_bytes(const uint8_t (&bytes)[RX_MESSAGE_LENGTH]) {
 
 }  // namespace
 
+static void test_reply_buffer() {
+  using namespace esphome::midea::xye;
+  static_assert(std::is_same_v<FollowMeResponseData, ExtendedQueryResponseData>);
+  ReplyBuffer buffer;
+  ReceiveData frame{}, reply{};
+  frame.raw[0] = 0xAA;
+  frame.raw[12] = 0xAA;
+  frame.raw[18] = 0x55;
+  frame.raw[31] = 0x55;
+  for (uint8_t cmd : {0xC0, 0xC4, 0xC6}) {
+    frame.raw[1] = cmd;
+    frame.raw[30] = compute_protocol_crc(frame.raw, RX_MESSAGE_LENGTH);
+    for (size_t split = 1; split < RX_MESSAGE_LENGTH; ++split) {
+      for (size_t i = 0; i < split; ++i)
+        assert(!buffer.push(frame.raw[i], cmd, 0, reply));
+      assert(buffer.size() == split);
+      for (size_t i = split; i < RX_MESSAGE_LENGTH; ++i)
+        assert(buffer.push(frame.raw[i], cmd, 0, reply) == (i == 31));
+      assert(memcmp(frame.raw, reply.raw, RX_MESSAGE_LENGTH) == 0);
+    }
+    // Expired 30-byte prefix, then its two stale bytes plus a new reply.
+    for (size_t i = 0; i < 30; ++i)
+      assert(!buffer.push(frame.raw[i], cmd, 0, reply));
+    buffer.reset();
+    assert(!buffer.push(frame.raw[30], cmd, 0, reply));
+    assert(!buffer.push(frame.raw[31], cmd, 0, reply));
+    for (size_t i = 0; i < 32; ++i)
+      assert(buffer.push(frame.raw[i], cmd, 0, reply) == (i == 31));
+    for (auto byte : frame.raw)
+      assert(!buffer.push(byte, cmd, 1, reply));
+    for (auto byte : frame.raw)
+      assert(!buffer.push(byte, cmd ^ 1, 0, reply));
+    frame.raw[30] ^= 1;
+    for (auto byte : frame.raw)
+      assert(!buffer.push(byte, cmd, 0, reply));
+    frame.raw[30] ^= 1;
+    for (size_t i = 0; i < 32; ++i)
+      assert(buffer.push(frame.raw[i], cmd, 0, reply) == (i == 31));
+  }
+}
+
 int main() {
+  test_reply_buffer();
   std::printf("-- ReceiveData::is_valid --\n");
 
   // The real-world frame with the reply bit set must validate.

@@ -239,6 +239,10 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   // Protocol message buffers - use unions for structured access
   TransmitData tx_data;
   ReceiveData rx_data;
+  ReplyBuffer reply_buffer_;
+  void read_reply_(uint8_t command, bool probe, bool final_read = false);
+  void finish_reply_(uint8_t cmdSent, bool valid, size_t received);
+  void finish_probe_(bool found);
 
  private:
   ControlState controlState;
