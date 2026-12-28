@@ -6,7 +6,7 @@ The ESP32 supplies room temperature only. It never writes a setpoint, changes mo
 
 1. Back up the existing node YAML. Copy `backup.yaml` beside it. Use `node.yaml` only as a build fixture. Keep the existing encrypted API, OTA, Wi-Fi credentials, UART, one-wire bus, climate configuration and external component source.
 2. Add the package and climate options shown below. Remove the previous HA import named `follow_me`, its throttle/debounce filters and the old direct API action that could bypass the selector. Replace the existing Dallas entry with the package entry. Preserve its original address under `platform: dallas_temp` in the package to bind the same probe. The fixture assumes one device on the bus.
-3. Load `home-assistant.yaml` as a Home Assistant package under `homeassistant.packages`. Check the two temperature entity IDs and the ESPHome action name against your installation. The house aggregate must expose its room sensors in the `entity_id` attribute. Validate both configurations before deployment. After flashing, verify the new action appears in HA and restart HA to load its package.
+3. Load `home-assistant.yaml` as a Home Assistant package under `homeassistant.packages`. Check the two temperature entity IDs and the ESPHome action name against your installation. The house aggregate must list its rooms in the `entity_id` attribute, as the "Combine the state of several sensors" and group helpers do (see [Changing a room's sensor](#changing-a-rooms-sensor)). Validate both configurations before deployment. After flashing, verify the new action appears in HA and restart HA to load its package.
 4. Check `Temperature Fallback Active` and `Effective Control Temperature` before leaving the system unattended. The offset defaults to −1°C and persists on the ESP32. The package disables the API and built-in Wi-Fi reboot timers. Instead, the ESP32 restarts after 6 hours without Wi-Fi, also when a fallback hotspot is configured. Follow Me pauses until the probe reports again after the restart.
 
 ```yaml
@@ -20,6 +20,15 @@ climate:
     follow_me_interval: 30s
     current_temperature_from_unit: true
 ```
+
+## Changing a room's sensor
+
+The package names only the house aggregate, never a room sensor. To keep every entity ID fixed when hardware changes, put one helper between each sensor and the aggregate:
+
+1. For each room, create a **Group > Sensor group** helper of type **First available** that holds the room's sensor.
+2. Make those helpers the members of the house aggregate, and use them on dashboards.
+
+To change a sensor, enable its "Last seen" entity, then pick it in the room's helper and remove the old one. Keep one sensor per helper. The report age follows the sensor in the helper, and the new choice applies within 10 seconds. The `rooms` attribute of `Room sensor report age` shows which sensor each room uses and when it last reported.
 
 ## Behaviour and checks
 
