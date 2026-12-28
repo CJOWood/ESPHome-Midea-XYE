@@ -123,6 +123,19 @@ climate::ClimateAction XYEAdapter::get_climate_action(climate::ClimateMode mode,
   return action;
 }
 
+bool XYEAdapter::is_compressor_active_from_coil(OperationMode op_mode, float room_celsius,
+                                                float coil_celsius) noexcept {
+  switch (static_cast<uint8_t>(op_mode) & OP_MODE_VALUE_MASK) {
+    case static_cast<uint8_t>(OperationMode::HEAT):
+      return coil_celsius - room_celsius >= COMPRESSOR_ACTIVE_COIL_DELTA_C;
+    case static_cast<uint8_t>(OperationMode::COOL):
+    case static_cast<uint8_t>(OperationMode::DRY):
+      return room_celsius - coil_celsius >= COMPRESSOR_ACTIVE_COIL_DELTA_C;
+    default:
+      return false;
+  }
+}
+
 OperationMode XYEAdapter::get_operation_mode(climate::ClimateMode mode) noexcept {
   switch (mode) {
     case ClimateMode::CLIMATE_MODE_HEAT_COOL: return OperationMode::AUTO;

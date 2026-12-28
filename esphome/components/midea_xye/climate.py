@@ -86,6 +86,7 @@ CONF_DEFROST = "defrost"
 CONF_COMPRESSOR_ACTIVE = "compressor_active"
 CONF_FAN_SPEED = "fan_speed"
 CONF_COMPRESSOR_AWARE_ACTION = "compressor_aware_action"
+CONF_COMPRESSOR_DETECTION = "compressor_detection"
 CONF_SYNC_FAN_MODE_FROM_DEVICE = "sync_fan_mode_from_device"
 CONF_TARGET_TEMPERATURE_FROM_C0 = "target_temperature_from_c0"
 CONF_AUTO_DISCOVER = "auto_discover"
@@ -95,6 +96,7 @@ midea_xye_ns = cg.esphome_ns.namespace("midea").namespace("xye")
 ClimateMideaXYE = midea_xye_ns.class_("ClimateMideaXYE", climate.Climate, cg.Component)
 StaticPressureNumber = midea_xye_ns.class_("StaticPressureNumber", number.Number, cg.Component)
 Capabilities = midea_xye_ns.namespace("Constants")
+CompressorDetection = midea_xye_ns.enum("CompressorDetection", is_class=True)
 
 def templatize(value):
     if isinstance(value, cv.Schema):
@@ -151,6 +153,27 @@ CUSTOM_PRESETS = {
     "FREEZE_PROTECTION": Capabilities.FREEZE_PROTECTION,
 }
 
+COMPRESSOR_DETECTION_FLAG = "flag"
+COMPRESSOR_DETECTION_COIL_TEMPERATURE = "coil_temperature"
+COMPRESSOR_DETECTION_METHODS = {
+    COMPRESSOR_DETECTION_FLAG: CompressorDetection.FLAG,
+    COMPRESSOR_DETECTION_COIL_TEMPERATURE: CompressorDetection.COIL_TEMPERATURE,
+}
+
+
+def validate_compressor_detection(config):
+    if (
+        config[CONF_COMPRESSOR_DETECTION] == COMPRESSOR_DETECTION_COIL_TEMPERATURE
+        and not config[CONF_COMPRESSOR_AWARE_ACTION]
+    ):
+        raise cv.Invalid(
+            f"{CONF_COMPRESSOR_DETECTION}: {COMPRESSOR_DETECTION_COIL_TEMPERATURE} "
+            f"requires {CONF_COMPRESSOR_AWARE_ACTION}: true",
+            path=[CONF_COMPRESSOR_DETECTION],
+        )
+    return config
+
+
 validate_modes = cv.enum(ALLOWED_CLIMATE_MODES, upper=True)
 validate_presets = cv.enum(ALLOWED_CLIMATE_PRESETS, upper=True)
 validate_swing_modes = cv.enum(ALLOWED_CLIMATE_SWING_MODES, upper=True)
@@ -172,6 +195,11 @@ CONFIG_SCHEMA = cv.All(
             # and the defrost state. Off by default while byte 19 is still provisional;
             # legacy "fan running implies heating/cooling" behaviour is used when false.
             cv.Optional(CONF_COMPRESSOR_AWARE_ACTION, default=False): cv.boolean,
+            # Compressor state source for compressor_aware_action: the C0 byte-19 flag, or
+            # the indoor coil temperature for units that never set that flag.
+            cv.Optional(
+                CONF_COMPRESSOR_DETECTION, default=COMPRESSOR_DETECTION_FLAG
+            ): cv.enum(COMPRESSOR_DETECTION_METHODS, lower=True),
             # Opt-in: sync this->fan_mode from C4 target_fan_speed (commanded speed from the
             # physical thermostat), so Home Assistant reflects fan mode changes even when
             # not triggered by an HA command.
@@ -331,6 +359,7 @@ CONFIG_SCHEMA = cv.All(
     )
     .extend(uart.UART_DEVICE_SCHEMA)
     .extend(cv.COMPONENT_SCHEMA),
+    validate_compressor_detection,
     cv.only_with_arduino,
 )
 
@@ -451,6 +480,7 @@ async def to_code(config):
     cg.add(var.set_response_timeout(config[CONF_TIMEOUT].total_milliseconds))
     cg.add(var.set_use_fahrenheit(config[CONF_USE_FAHRENHEIT]))
     cg.add(var.set_compressor_aware_action(config[CONF_COMPRESSOR_AWARE_ACTION]))
+    cg.add(var.set_compressor_detection(config[CONF_COMPRESSOR_DETECTION]))
     cg.add(var.set_sync_fan_mode_from_device(config[CONF_SYNC_FAN_MODE_FROM_DEVICE]))
     cg.add(var.set_target_temperature_from_c0(config[CONF_TARGET_TEMPERATURE_FROM_C0]))
     cg.add(var.set_follow_me_interval(config[CONF_FOLLOW_ME_INTERVAL].total_milliseconds))

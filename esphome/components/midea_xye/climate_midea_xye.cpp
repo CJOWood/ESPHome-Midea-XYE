@@ -474,8 +474,14 @@ void ClimateMideaXYE::ParseResponse() {
         // Compressor/defrost-aware action is opt-in (compressor_aware_action) while the
         // C0 byte-19 compressor flag is still provisional. When disabled, compressor_active=true
         // and defrost_active=false reproduce the legacy "fan running implies heating/cooling".
-        const bool compressor_active = !this->compressor_aware_action_ ||
-                                       qr.compressor_running_flag == CompressorRunningFlag::ACTIVE;
+        // Units that never set byte 19 can infer it from the coil (compressor_detection).
+        const bool compressor_running =
+            this->compressor_detection_ == CompressorDetection::COIL_TEMPERATURE
+                ? XYEAdapter::is_compressor_active_from_coil(
+                      qr.operation_mode, XYEAdapter::get_temperature(qr.t1_temperature.value),
+                      XYEAdapter::get_temperature(qr.t2a_temperature.value))
+                : qr.compressor_running_flag == CompressorRunningFlag::ACTIVE;
+        const bool compressor_active = !this->compressor_aware_action_ || compressor_running;
         const bool defrost_active = this->compressor_aware_action_ &&
                                     XYEAdapter::is_defrost_active(qr.protect_flags.value());
         update_property(this->action,
