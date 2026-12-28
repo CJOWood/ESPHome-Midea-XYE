@@ -44,6 +44,8 @@ climate:
     period: 1s
     timeout: 100ms
     use_fahrenheit: false
+    compressor_aware_action: true
+    compressor_detection: coil_temperature
     follow_me_sensor: test_sensor  # Automatically updates follow_me from this sensor
     internal_current_temperature:
       name: "Internal Current Temperature"
