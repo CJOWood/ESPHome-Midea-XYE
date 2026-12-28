@@ -382,6 +382,13 @@ constexpr uint8_t SET_TEMP_STATUS_FLAG = 0x40;
 constexpr uint8_t SET_TEMP_VALUE_MASK = static_cast<uint8_t>(~SET_TEMP_STATUS_FLAG);  ///< 0xBF
 
 /**
+ * @brief Target temperature byte reported when a setpoint does not apply (e.g. FAN mode).
+ *
+ * Not a temperature: decoding it would give 191 °C, which a later SET would send back.
+ */
+constexpr uint8_t SET_TEMP_NOT_APPLICABLE = 0xFF;
+
+/**
  * @brief Byte offset used in the XYE sensor-temperature encoding.
  *
  * Encoded formula (Celsius): encoded = (celsius * TEMP_ENCODING_SCALE) + TEMP_ENCODING_OFFSET

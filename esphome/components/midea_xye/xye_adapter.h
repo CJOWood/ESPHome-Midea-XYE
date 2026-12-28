@@ -75,6 +75,10 @@ struct XYEAdapter {
                                                    OperationMode op_mode, bool compressor_active,
                                                    bool defrost_active) noexcept;
 
+  /// Returns false when the raw target temperature byte is the "not applicable" marker (seen in
+  /// FAN mode), so callers keep the last real setpoint instead of decoding it.
+  static bool has_target_temperature(uint8_t raw) noexcept;
+
   /// Infers whether the compressor is conditioning the room from the indoor coil temperature,
   /// for units whose C0 byte [19] flag never leaves 0x00.
   /// @param op_mode Reported operation mode. HEAT needs a coil warmer than the room; COOL and
