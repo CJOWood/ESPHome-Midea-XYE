@@ -1,4 +1,9 @@
 # Home Assistant package. The timestamp is reset on every Core start.
+#
+# Rooms are the members of sensor.average_house_temperature. A member can be a sensor, or a group
+# helper of type "First available" that holds the room's sensor. With a helper per room, changing a
+# sensor means picking another one in that helper. Nothing in this file changes.
+#
 # Enable the "Last seen" entity of each room sensor. Zigbee2MQTT sensors keep reporting while the
 # temperature is steady, but Home Assistant updates last_reported only when the value changes.
 input_number:
@@ -33,36 +38,45 @@ automation:
         value_template: >-
           {% set cutoff = [states('input_number.follow_me_ready_after') | float(0),
                            as_timestamp(now()) - 2700] | max %}
-          {% set ns = namespace(count=0) %}
-          {% for room in expand(state_attr('sensor.average_house_temperature', 'entity_id') or []) %}
-            {% set seen = expand(device_entities(device_id(room.entity_id) or ''))
-                          | selectattr('entity_id', 'search', '_last_seen(_[0-9]+)?$') | map(attribute='state')
-                          | map('as_timestamp', 0) | list %}
-            {% if is_number(room.state) and ([as_timestamp(room.last_reported)] + seen) | max > cutoff %}
-              {% set ns.count = ns.count + 1 %}
-            {% endif %}
-          {% endfor %}
-          {{ ns.count >= 2 and is_number(states('sensor.heat_pump_control_temperature')) }}
+          {% set fresh = (state_attr('sensor.room_sensor_report_age', 'rooms') or [])
+                         | selectattr('valid') | selectattr('reported', 'gt', cutoff) | list %}
+          {{ fresh | count >= 2 and is_number(states('sensor.heat_pump_control_temperature')) }}
       - action: esphome.heat_pump_32xye_temperature_heartbeat
         data:
           control_temp: "{{ states('sensor.heat_pump_control_temperature') | float }}"
 
-# Minutes since the second most recent room report. Above 45, Home Assistant stops sending the
-# control temperature and the ESP32 uses its probe. Watch this for a few days before relying on it.
+# State: minutes since the second most recent room report. Above 45, Home Assistant stops sending
+# the control temperature and the ESP32 uses its probe.
+# "rooms" lists each room's current sensor and the time of its last report. The automation uses it.
 template:
-  - sensor:
+  - triggers:
+      - trigger: time_pattern
+        seconds: "/10"
+    variables:
+      rooms: >-
+        {% set ns = namespace(rooms=[]) %}
+        {% for room in state_attr('sensor.average_house_temperature', 'entity_id') or [] %}
+          {% set sensors = state_attr(room, 'entity_id') or [room] %}
+          {% set sensor = (sensors | select('has_value') | list + sensors) | first %}
+          {% set seen = expand(device_entities(device_id(sensor) or ''))
+                        | selectattr('entity_id', 'search', '_last_seen(_[0-9]+)?$') | map(attribute='state')
+                        | map('as_timestamp', 0) | list %}
+          {% set changed = expand(sensor) | map(attribute='last_reported') | map('as_timestamp', 0) | list %}
+          {% set ns.rooms = ns.rooms + [{
+               'room': room,
+               'sensor': sensor,
+               'reported': ([0] + changed + seen) | max,
+               'last_seen': ([0] + seen) | max > 0,
+               'valid': is_number(states(room)) and is_number(states(sensor))}] %}
+        {% endfor %}
+        {{ ns.rooms }}
+    sensor:
       - name: Room sensor report age
         unique_id: xye_room_report_age
         unit_of_measurement: min
         state_class: measurement
         state: >-
-          {% set ns = namespace(ages=[]) %}
-          {% for room in expand(state_attr('sensor.average_house_temperature', 'entity_id') or []) %}
-            {% set seen = expand(device_entities(device_id(room.entity_id) or ''))
-                          | selectattr('entity_id', 'search', '_last_seen(_[0-9]+)?$') | map(attribute='state')
-                          | map('as_timestamp', 0) | list %}
-            {% if is_number(room.state) %}
-              {% set ns.ages = ns.ages + [(as_timestamp(now()) - ([as_timestamp(room.last_reported)] + seen) | max) / 60] %}
-            {% endif %}
-          {% endfor %}
-          {{ (ns.ages | sort)[1] | round(0) if ns.ages | count >= 2 else none }}
+          {% set reported = rooms | selectattr('valid') | map(attribute='reported') | sort(reverse=true) %}
+          {{ ((as_timestamp(now()) - reported[1]) / 60) | round(0) if reported | count >= 2 else none }}
+        attributes:
+          rooms: "{{ rooms }}"
