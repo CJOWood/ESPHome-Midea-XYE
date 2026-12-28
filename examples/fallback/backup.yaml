@@ -57,8 +57,17 @@ sensor:
     accuracy_decimals: 1
     update_interval: never
     lambda: |-
-      if (std::isfinite(id(ha_temperature).state)) return id(ha_temperature).state;
-      return id(backup_probe).state + id(probe_offset).state;
+      // The unit takes whole degrees. On the probe, move to a new degree only once the reading is
+      // 0.75 °C away, so a reading near a half degree does not keep starting the compressor.
+      static float held = NAN;
+      if (std::isfinite(id(ha_temperature).state)) {
+        held = roundf(id(ha_temperature).state);
+        return id(ha_temperature).state;
+      }
+      const float probe = id(backup_probe).state + id(probe_offset).state;
+      if (!std::isfinite(probe)) return NAN;
+      if (!std::isfinite(held) || fabsf(probe - held) >= 0.75f) held = roundf(probe);
+      return held;
 
 binary_sensor:
   - platform: template

@@ -26,5 +26,5 @@ climate:
 - HA sends the control temperature every 30 seconds. At least two rooms must have reported within 45 minutes and after the first two minutes of HA startup. HA report timestamps cannot prove the original sample time if a gateway replays cached values.
 - The ESP32 uses the HA value while it is less than 120 seconds old. Otherwise, and on boot, it uses the wired probe plus the offset. It returns to HA on the first valid report.
 - Values outside 10–35°C are ignored. If HA is missing and the probe has no valid sample for 150 seconds, Follow Me is suspended. Confirm the equipment's internal sensor takeover and delay on site.
-- The fallback is deliberately simple. There is no smoothing, so the unit may see the reading move between whole degrees more often than with HA.
+- On the probe, the value sent is a whole degree. It changes only when the reading is at least 0.75°C away from it, which gives a 0.5°C dead band. There is no other smoothing.
 - For supervised commissioning, disable only the heartbeat automation for three minutes. Check the fallback sensor, temperature, unit readback and unchanged target. Re-enable it and verify that HA takes over on the next report. Test sustained network loss and probe failure on a bench before relying on the fallback. To roll back, restore the previous firmware and remove the HA package.
