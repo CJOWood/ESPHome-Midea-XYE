@@ -465,7 +465,8 @@ void ClimateMideaXYE::ParseResponse() {
         // or (°F + FAHRENHEIT_TEMP_OFFSET) in Fahrenheit mode. Respect post_set_grace_ so a
         // freshly-sent SET is not immediately overwritten by stale device state. When enabled,
         // the C4 handler skips its own target read so the two sources never fight.
-        if (this->target_temperature_from_c0_ && post_set_grace_ == 0) {
+        if (this->target_temperature_from_c0_ && post_set_grace_ == 0 &&
+            XYEAdapter::has_target_temperature(qr.target_temperature.value)) {
           update_property(this->target_temperature,
                           XYEAdapter::get_target_temperature(qr.target_temperature.value, this->use_fahrenheit_),
                           need_publish);
@@ -538,7 +539,7 @@ void ClimateMideaXYE::ParseResponse() {
       // Fahrenheit C4 decode approach adapted from rmounce/esphome@xye-units-switch.
       if (!this->target_temperature_from_c0_ &&
           (this->mode != ClimateMode::CLIMATE_MODE_OFF || ForceReadNextCycle == 1) &&
-          post_set_grace_ == 0) {
+          post_set_grace_ == 0 && XYEAdapter::has_target_temperature(exr.target_temperature.value)) {
         const float incoming_target_temp =
             XYEAdapter::get_target_temperature(exr.target_temperature.value, this->use_fahrenheit_);
         update_property(this->target_temperature, incoming_target_temp, need_publish);
