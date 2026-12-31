@@ -129,6 +129,8 @@ The component will automatically:
 - Stop sending when the sensor becomes unavailable (NaN), or when the reading is older than `follow_me_max_age` (disabled by default), so the unit falls back to its own sensor
 - No lambda or automation needed!
 
+For a wired backup probe during Home Assistant outages, see the [temperature fallback example](examples/fallback/README.md).
+
 To check that the unit is really using the value, set `current_temperature_from_unit: true`. The climate entity then shows the unit's own room reading, which echoes the Follow-Me value (rounded to whole degrees) while Follow-Me is active.
 
 
