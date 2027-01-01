@@ -131,6 +131,8 @@ The component will automatically:
 
 For a wired backup probe during Home Assistant outages, see the [temperature fallback example](examples/fallback/README.md).
 
+To run the fan on low between heating cycles, see the [circulation example](examples/circulation/README.md).
+
 To check that the unit is really using the value, set `current_temperature_from_unit: true`. The climate entity then shows the unit's own room reading, which echoes the Follow-Me value (rounded to whole degrees) while Follow-Me is active.
 
 
@@ -278,6 +280,8 @@ Example debug output:
 > This component can read the current HEAT/COOL state that the tstat commanded, but has no
 > access to the tstat's internal sensor and cannot replicate its logic.  See the
 > [Smart Thermostat](#smart-thermostat) section below for a Home Assistant–level replacement.
+
+- Confirming the unit's real state in a lambda: `id(my_climate).get_unit_status()` returns the mode, setpoint, commanded fan speed, defrost and error flags from the unit's last valid replies, when each arrived, and when the last command was actually sent. The climate entity itself shows a requested mode before the unit confirms it.
 
 ### Known Issues
 - Current reading always shows 255

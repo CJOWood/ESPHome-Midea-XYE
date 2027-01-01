@@ -39,6 +39,7 @@ jobs:
           echo "Building for ESP32..."
           esphome compile tests/midea_xye_esp32.yaml
           esphome compile examples/fallback/node.yaml
+          esphome compile examples/circulation/node.yaml
 
   native-tests:
     runs-on: ubuntu-latest
@@ -75,13 +76,24 @@ jobs:
             -o "${RUNNER_TEMP}/xye_is_valid_tests"
           "${RUNNER_TEMP}/xye_is_valid_tests"
 
+          g++ -std=c++17 -Wall -Werror -Iexamples/circulation \
+            tests/native/test_circulation.cpp \
+            -o "${RUNNER_TEMP}/circulation_tests"
+          "${RUNNER_TEMP}/circulation_tests"
+
+          g++ -std=c++17 -Wall -Werror -DUSE_ARDUINO \
+            -Itests/native/stubs -Iesphome/components/midea_xye -Iexamples/circulation \
+            tests/native/test_circulation_bus.cpp \
+            esphome/components/midea_xye/*.cpp \
+            -o "${RUNNER_TEMP}/circulation_bus_tests"
+          "${RUNNER_TEMP}/circulation_bus_tests"
+
       - name: Lint component sources for warnings
         # Syntax-only check (-fsyntax-only) against the minimal native stubs.
         # Catches lexer/parser/semantic warnings (e.g. greedy \x hex escapes)
         # on sources the unit tests don't link against. -Werror promotes any
-        # warning to a build failure. Sources requiring deeper ESPHome surface
-        # area (climate_midea_xye.cpp) are intentionally excluded — extend the
-        # list as additional stubs are added.
+        # warning to a build failure. climate_midea_xye.cpp is compiled with the
+        # same flags by the circulation bus tests above.
         run: |
           for src in \
             esphome/components/midea_xye/xye.cpp \

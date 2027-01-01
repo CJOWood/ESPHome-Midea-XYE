@@ -135,6 +135,30 @@ class Constants {
   static const char *const TURBO;
 };
 
+/// What the unit itself said in its last valid replies. Unlike the climate state, this is never set
+/// optimistically by a command. A change is confirmed once a reply newer than sent_at shows it.
+struct UnitStatus {
+  // C0 (QUERY) reply
+  bool valid{false};  ///< False until the first valid reply after boot
+  ClimateMode mode{ClimateMode::CLIMATE_MODE_OFF};
+  bool defrost{false};
+  uint16_t error_flags{0};
+  uint32_t received_at{0};  ///< millis() when the reply was parsed
+
+  // Setpoint, from C4 (QUERY_EXTENDED), or from C0 with target_temperature_from_c0
+  float target{NAN};  ///< NaN when the unit reports none
+  uint32_t target_received_at{0};
+
+  // Commanded fan speed, from C4
+  bool fan_valid{false};  ///< False when the unit reports an unknown value
+  ClimateFanMode fan{ClimateFanMode::CLIMATE_FAN_AUTO};
+  uint32_t fan_received_at{0};
+
+  // Last SET (C3) frame
+  bool sent{false};
+  uint32_t sent_at{0};  ///< millis() when it was written to the bus, not when it was requested
+};
+
 class ClimateMideaXYE : public PollingComponent, public climate::Climate, public StaticPressureInterface {
  public:
   ClimateMideaXYE() : PollingComponent(1000), tx_data(Command::QUERY) { this->response_timeout = 100; }
@@ -207,6 +231,8 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
     number->set_parent(this);
   }
   void set_static_pressure(uint8_t value) override;
+  /// Last confirmed state of the unit, for use in lambdas.
+  const UnitStatus &get_unit_status() const { return this->unit_status_; }
   void update() override;
   void setup() override;
   void loop() override {}
@@ -350,8 +376,10 @@ class ClimateMideaXYE : public PollingComponent, public climate::Climate, public
   StaticPressureNumber *static_pressure_number_{nullptr};
   ClimateMode last_on_mode_;
   float internal_temperature_{NAN};
+  UnitStatus unit_status_;
 
   void ParseResponse();
+  void store_reported_target_(uint8_t raw);
   uint8_t CalculateSetTime(uint32_t time);
   uint32_t CalculateGetTime(uint8_t time);
   void update_current_temperature_from_sensors_(bool &need_publish);
