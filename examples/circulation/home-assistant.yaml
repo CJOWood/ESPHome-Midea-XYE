@@ -1,8 +1,9 @@
 # Home Assistant package. Check every entity ID against your installation, and send the alerts to a
 # phone: notify.notify may go somewhere nobody looks.
 automation:
-  # Power readings that are missing or older than two minutes are sent as -1, which blocks
-  # circulation from starting. If these updates stop, the ESP32 returns to heating.
+  # A power reading that is missing is sent as -1, which blocks circulation from starting. Its age is
+  # not checked: Home Assistant ignores repeated ESPHome values, so a steady 0 W looks old while the
+  # heat pump is idle. If these updates stop, the ESP32 returns to heating.
   - alias: Heat pump circulation inputs
     id: xye_circulation_inputs
     mode: queued
@@ -16,22 +17,13 @@ automation:
       - trigger: numeric_state
         entity_id: sensor.electrical_panel_total_heat_strip_power
         above: 9
-    variables:
-      outdoor: sensor.electrical_panel_heat_pump_power
-      strips: sensor.electrical_panel_total_heat_strip_power
     actions:
       - action: esphome.heat_pump_32xye_circulation_inputs
         data:
           # Number of people home. Replace this if you track presence another way.
           home: "{{ states('zone.home') | int(0) > 0 }}"
-          heat_pump_power: >-
-            {{ states(outdoor) | float(-1)
-               if has_value(outdoor) and as_timestamp(now()) - as_timestamp(states[outdoor].last_reported) < 120
-               else -1 }}
-          heat_strip_power: >-
-            {{ states(strips) | float(-1)
-               if has_value(strips) and as_timestamp(now()) - as_timestamp(states[strips].last_reported) < 120
-               else -1 }}
+          heat_pump_power: "{{ states('sensor.electrical_panel_heat_pump_power') | float(-1) }}"
+          heat_strip_power: "{{ states('sensor.electrical_panel_total_heat_strip_power') | float(-1) }}"
 
   # The ESP32 cannot restore heating if it has failed, so the first three do not rely on it.
   - alias: Heat pump heating at risk
