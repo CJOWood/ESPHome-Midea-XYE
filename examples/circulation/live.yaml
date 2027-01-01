@@ -1,0 +1,139 @@
+substitutions:
+  name: circ-test
+  friendly_name: Circ Test
+  comment: "ESPHome attached to Heat Pump"
+packages:
+  backup:
+    url: https://github.com/CJOWood/ESPHome-Midea-XYE
+    ref: 8218d39ae937ecf41880ac0f84ccfd1fd5c63079
+    files: [examples/fallback/backup.yaml]
+  circulation: !include circulation.yaml
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+  comment: ${comment}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+    advanced:
+      minimum_chip_revision: "3.1"
+      sram1_as_iram: true
+
+logger:
+
+ota:
+  - platform: esphome
+    encryption:
+    id: ota_heatpump_xye
+
+api:
+  encryption:
+    key: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+wifi:
+  ssid: placeholder1
+  password: placeholder1
+  ap:
+    ssid: "placeholder"
+    password: placeholder1
+
+captive_portal:
+
+web_server:
+  port: 80
+  local: true
+  ota: false
+  auth:
+    type: digest
+    username: admin
+    password: placeholder1
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/CJOWood/ESPHome-Midea-XYE
+      ref: 8218d39ae937ecf41880ac0f84ccfd1fd5c63079
+    components: [midea_xye]
+
+one_wire:
+  - platform: gpio
+    pin: GPIO14
+
+uart:
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 4800
+  debug:
+    direction: BOTH
+
+climate:
+  - platform: midea_xye
+    name: Heatpump
+    id: heatpump
+    period: 1s
+    timeout: 100ms
+    use_fahrenheit: false
+    follow_me_sensor: follow_me
+    follow_me_interval: 30s
+    # follow_me_max_age: 15min   # only if HA updates the average at least this often
+    current_temperature_from_unit: true
+    compressor_aware_action: true
+    compressor_detection: coil_temperature
+    defrost:
+      name: Defrost Active
+    visual:
+      min_temperature: 16 °C
+      max_temperature: 28 °C
+      temperature_step:
+        target_temperature: 1.0
+        current_temperature: 0.5
+    supported_modes:
+      - FAN_ONLY
+      - HEAT_COOL
+      - COOL
+      - HEAT
+      - DRY
+    supported_presets:
+      - BOOST
+    outdoor_temperature:
+      name: Outside Temp
+    temperature_2a:
+      name: Inside Coil A Inlet Temp
+    temperature_2b:
+      name: Inside Coil B Inlet Temp
+    temperature_3:
+      name: Outside Coil Temperature
+    timer_start:
+      name: Timer Start
+    timer_stop:
+      name: Timer Stop
+    error_flags:
+      name: Error Flags
+    protect_flags:
+      name: Protect Flags
+
+sensor:
+  - id: !extend backup_probe
+    address: 0x1c0000031edd2a28
+  - platform: wifi_signal
+    name: ${friendly_name} Wi-Fi Signal
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_sec
+    internal: true
+  - platform: template
+    name: ${friendly_name} Uptime Days
+    lambda: |-
+      return (id(uptime_sec).state/60)/60/24;
+    icon: mdi:clock-start
+    unit_of_measurement: days
+    update_interval: 60s
+
+button:
+  - platform: restart
+    name: Restart ESP32
